@@ -1,0 +1,207 @@
+/* ===== Liquid Glass design layer for Hermes live cards (shared; injected via the GLASS marker) ===== */
+:root{
+  --fg:var(--foreground,#0b0b0f);--mu:var(--muted-foreground,#6e6e78);--bd:var(--border,rgba(127,127,127,.22));--cd:var(--card,#f4f4f6);
+  --blue:var(--accent,#0a84ff);--green:#30d158;--orange:#ff9f0a;--red:#ff453a;--purple:#bf5af2;--teal:#64d2ff;--indigo:#5e5ce6;--pink:#ff375f;
+  --g-fill:color-mix(in srgb,var(--cd) 52%,transparent);
+  --g-fill-strong:color-mix(in srgb,var(--cd) 74%,transparent);
+  --g-tint:color-mix(in srgb,var(--fg) 6%,transparent);
+  --g-edge:color-mix(in srgb,#fff 70%,transparent);
+  --g-edge-lo:color-mix(in srgb,var(--fg) 10%,transparent);
+  --g-shadow:0 1px 2px rgba(0,0,0,.05),0 6px 14px -8px rgba(0,0,0,.18);
+  --g-blur:none;
+  --r-xl:28px;--r-lg:22px;--r-md:16px;--r-sm:12px;
+  --spring:cubic-bezier(.34,1.56,.64,1);--ease:cubic-bezier(.22,1,.36,1);
+  --t-fast:.18s;--t-med:.36s;--t-slow:.7s;
+  --g-pad:16px;--g-gap:8px;--g-rowpad:10px;
+}
+html[data-density=compact]{--g-pad:11px;--g-gap:5px;--g-rowpad:6px}
+@media (prefers-color-scheme:dark){:root{--g-edge:color-mix(in srgb,#fff 22%,transparent);--g-fill:color-mix(in srgb,var(--cd) 46%,transparent);
+  --g-shadow:0 1px 2px rgba(0,0,0,.3),0 6px 14px -8px rgba(0,0,0,.6)}}
+html{-webkit-tap-highlight-color:transparent;-webkit-font-smoothing:antialiased}
+body{color:var(--fg);margin:0;font-feature-settings:"ss01","cv11";letter-spacing:-.005em}
+
+/* Containment: nothing may exceed the chat frame's width, no sideways drift, no double-tap zoom */
+html,body{max-width:100%;overflow-x:hidden;overscroll-behavior-x:none;touch-action:manipulation;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+*,*::before,*::after{box-sizing:border-box}
+img,svg,video,canvas{max-width:100%}
+/* iOS zooms into any field whose text is under 16px and never zooms back inside the app: force >=16px everywhere */
+input,textarea,select{font-size:max(16px,1em)!important}
+
+/* Stage: just breathing room so the card's own shadow is never clipped by the frame edge */
+.g-stage{position:relative;padding:4px 3px 12px;max-width:100%}
+
+/* Glass surfaces */
+.glass,.g-card{position:relative;isolation:isolate;max-width:100%;background:var(--g-fill);-webkit-backdrop-filter:var(--g-blur);backdrop-filter:var(--g-blur);
+  border-radius:var(--r-xl);box-shadow:var(--g-shadow),inset 0 1px 0 var(--g-edge),inset 0 -1px 0 var(--g-edge-lo);
+  border:0;overflow:hidden}
+.glass::before,.g-card::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;border-radius:inherit;opacity:.55;
+  background:radial-gradient(60% 50% at 0% 0%,color-mix(in srgb,var(--blue) 22%,transparent),transparent 70%),
+             radial-gradient(55% 45% at 100% 0%,color-mix(in srgb,var(--purple) 16%,transparent),transparent 70%),
+             radial-gradient(70% 50% at 60% 100%,color-mix(in srgb,var(--teal) 14%,transparent),transparent 70%);
+  background-size:140% 140%}
+@keyframes g-drift{0%{background-position:0% 0%}100%{background-position:100% 100%}}
+.glass::after,.g-card::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;padding:1px;
+  background:linear-gradient(140deg,color-mix(in srgb,#fff 75%,transparent),transparent 38%,transparent 62%,color-mix(in srgb,#fff 30%,transparent));
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;opacity:.7}
+.g-card{padding:var(--g-pad)}
+.g-inset{background:var(--g-tint);border-radius:var(--r-md);box-shadow:inset 0 1px 2px rgba(0,0,0,.06)}
+.g-pane{background:var(--g-fill-strong);-webkit-backdrop-filter:var(--g-blur);backdrop-filter:var(--g-blur);border-radius:var(--r-lg);
+  box-shadow:0 4px 16px -6px rgba(0,0,0,.12),inset 0 1px 0 var(--g-edge),inset 0 -1px 0 var(--g-edge-lo)}
+
+/* Buttons: pill glass + tinted, spring press */
+.g-btn{appearance:none;border:0;font:inherit;font-weight:650;font-size:15px;color:var(--fg);cursor:pointer;
+  padding:11px 18px;border-radius:999px;background:var(--g-fill-strong);-webkit-backdrop-filter:var(--g-blur);backdrop-filter:var(--g-blur);
+  box-shadow:0 2px 8px -2px rgba(0,0,0,.12),inset 0 1px 0 var(--g-edge),inset 0 -1px 0 var(--g-edge-lo);
+  transition:transform var(--t-fast) var(--spring),box-shadow var(--t-fast) var(--ease),background var(--t-med) var(--ease),opacity var(--t-med);
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;-webkit-user-select:none;user-select:none;white-space:nowrap}
+.g-btn:active{transform:scale(.95)}
+.g-btn:disabled{opacity:.45;pointer-events:none}
+.g-btn.sm{font-size:13px;padding:7px 13px}
+.g-btn.tint,.g-btn.blue{color:#fff;background:linear-gradient(180deg,color-mix(in srgb,var(--blue) 88%,#fff),var(--blue));
+  box-shadow:0 6px 18px -6px color-mix(in srgb,var(--blue) 70%,transparent),inset 0 1px 0 rgba(255,255,255,.45)}
+.g-btn.green{color:#fff;background:linear-gradient(180deg,color-mix(in srgb,var(--green) 85%,#fff),var(--green));
+  box-shadow:0 6px 18px -6px color-mix(in srgb,var(--green) 70%,transparent),inset 0 1px 0 rgba(255,255,255,.45)}
+.g-btn.red{color:#fff;background:linear-gradient(180deg,color-mix(in srgb,var(--red) 85%,#fff),var(--red));
+  box-shadow:0 6px 18px -6px color-mix(in srgb,var(--red) 70%,transparent),inset 0 1px 0 rgba(255,255,255,.4)}
+.g-btn.orange{color:#fff;background:linear-gradient(180deg,color-mix(in srgb,var(--orange) 85%,#fff),var(--orange));
+  box-shadow:0 6px 18px -6px color-mix(in srgb,var(--orange) 70%,transparent),inset 0 1px 0 rgba(255,255,255,.4)}
+.g-btn.ghost{background:transparent;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;color:var(--mu)}
+.g-btn.block{width:100%}
+
+/* Segmented control with sliding thumb (JS positions .g-thumb) */
+.g-seg{position:relative;display:flex;padding:3px;border-radius:999px;background:var(--g-tint);box-shadow:inset 0 1px 2px rgba(0,0,0,.06)}
+.g-seg button{position:relative;z-index:1;flex:1;border:0;background:transparent;font:inherit;font-size:13px;font-weight:650;color:var(--mu);
+  padding:7px 10px;border-radius:999px;cursor:pointer;transition:color var(--t-med) var(--ease);white-space:nowrap}
+.g-seg button.on{color:var(--fg)}
+.g-thumb{position:absolute;z-index:0;top:3px;bottom:3px;border-radius:999px;background:var(--g-fill-strong);
+  box-shadow:0 3px 10px -3px rgba(0,0,0,.18),inset 0 1px 0 var(--g-edge);transition:left var(--t-med) var(--spring),width var(--t-med) var(--spring)}
+
+/* Inputs */
+.g-input,.glass input,.glass textarea,.glass select{font:inherit;font-size:17px;color:var(--fg);width:100%;max-width:100%;min-width:0;box-sizing:border-box;
+  border:0;outline:none;border-radius:var(--r-sm);padding:12px 14px;background:var(--g-tint);
+  box-shadow:inset 0 1px 2px rgba(0,0,0,.07),0 0 0 0 transparent;transition:box-shadow var(--t-med) var(--ease),background var(--t-med)}
+.g-input:focus,.glass input:focus,.glass textarea:focus{background:var(--g-fill-strong);
+  box-shadow:inset 0 1px 2px rgba(0,0,0,.05),0 0 0 3px color-mix(in srgb,var(--blue) 35%,transparent)}
+
+/* Chips / pills / tags */
+.g-chip{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:600;padding:3px 9px;border-radius:999px;
+  background:var(--g-tint);color:var(--mu);white-space:nowrap}
+.g-pill{display:inline-flex;align-items:center;font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;color:#fff;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35)}
+
+/* Status dot with breathing glow */
+.g-dot{width:9px;height:9px;border-radius:50%;background:var(--blue);flex:0 0 auto;position:relative}
+.g-dot.live::after{content:"";position:absolute;inset:-4px;border-radius:50%;background:inherit;opacity:.35;animation:g-breathe 1.8s ease-in-out infinite}
+@keyframes g-breathe{0%,100%{transform:scale(.6);opacity:.45}50%{transform:scale(1.35);opacity:0}}
+
+/* Progress */
+.g-bar{height:6px;border-radius:999px;background:var(--g-tint);overflow:hidden;box-shadow:inset 0 1px 1px rgba(0,0,0,.06)}
+.g-bar>i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,var(--blue),var(--teal));
+  transition:width var(--t-slow) var(--ease);position:relative;overflow:hidden}
+.g-bar>i::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.55),transparent);
+  transform:translateX(-100%);animation:g-sheen 1.8s ease-in-out infinite}
+@keyframes g-sheen{to{transform:translateX(100%)}}
+
+/* Skeleton shimmer for loading */
+.g-skel{border-radius:10px;background:linear-gradient(100deg,var(--g-tint) 30%,color-mix(in srgb,var(--fg) 12%,transparent) 50%,var(--g-tint) 70%);
+  background-size:300% 100%;animation:g-shimmer 1.4s linear infinite}
+@keyframes g-shimmer{from{background-position:100% 0}to{background-position:0 0}}
+
+/* Motion: entrance only on first paint (body gets .g-settled after ~1.2s), so poll re-renders don't replay it */
+@keyframes g-rise{from{opacity:0;transform:translate3d(0,8px,0)}to{opacity:1;transform:none}}
+@keyframes g-pop{0%{opacity:0;transform:translateY(6px) scale(.97)}100%{opacity:1;transform:none}}
+body:not(.g-settled) .g-in{animation:g-rise var(--t-slow) var(--ease) both}
+body:not(.g-settled) .g-in:nth-child(2){animation-delay:.04s}body:not(.g-settled) .g-in:nth-child(3){animation-delay:.08s}
+body:not(.g-settled) .g-in:nth-child(4){animation-delay:.12s}body:not(.g-settled) .g-in:nth-child(5){animation-delay:.16s}
+body:not(.g-settled) .g-in:nth-child(6){animation-delay:.2s}body:not(.g-settled) .g-in:nth-child(n+7){animation-delay:.24s}
+.g-appear{animation:g-pop var(--t-med) var(--spring) both}     /* add to elements that newly appear after first paint */
+.g-press{transition:transform var(--t-fast) var(--spring)}.g-press:active{transform:scale(.97)}
+.g-collapse{display:grid;grid-template-rows:0fr;transition:grid-template-rows var(--t-med) var(--ease),opacity var(--t-med);opacity:0}
+.g-collapse>*{overflow:hidden;min-height:0}.g-collapse.open{grid-template-rows:1fr;opacity:1}
+.g-num{font-variant-numeric:tabular-nums}
+.g-h1{font-size:19px;font-weight:750;letter-spacing:-.02em;margin:0}
+.g-sub{font-size:12.5px;color:var(--mu)}
+.g-label{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mu)}
+.g-list{display:flex;flex-direction:column;gap:var(--g-gap)}.g-list>*{flex:0 0 auto}
+.g-row{transition:background var(--t-med) var(--ease),transform var(--t-fast) var(--spring)}
+.g-row:active{transform:scale(.985)}
+.g-scroll{overflow:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}.g-scroll::-webkit-scrollbar{display:none}
+.g-snap{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.g-snap::-webkit-scrollbar{display:none}.g-snap>*{scroll-snap-align:start;flex:0 0 auto}
+.g-toast{position:fixed;left:50%;bottom:14px;transform:translate(-50%,20px);opacity:0;z-index:50;padding:10px 16px;border-radius:999px;font-size:13px;font-weight:600;
+  background:var(--g-fill-strong);-webkit-backdrop-filter:var(--g-blur);backdrop-filter:var(--g-blur);box-shadow:var(--g-shadow),inset 0 1px 0 var(--g-edge);
+  transition:transform var(--t-med) var(--spring),opacity var(--t-med)}
+.g-toast.show{transform:translate(-50%,0);opacity:1}
+html.g-off *,html.g-off *::before,html.g-off *::after{animation-play-state:paused!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+/* ===== Shared header (every card gets it from _glass.js; ~36px) ===== */
+.g-hdr{display:flex;align-items:center;gap:7px;height:36px;margin:-6px -2px 10px;padding:0 0 6px;border-bottom:1px solid var(--g-edge-lo);min-width:0}
+html[data-density=compact] .g-hdr{margin-bottom:7px}
+.g-hic{flex:0 0 auto;font-size:15px;line-height:1;width:20px;text-align:center}
+.g-htitle{font-size:14px;font-weight:700;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:24px;flex:0 1 auto}
+.g-live{flex:0 0 auto;width:8px;height:8px;border-radius:50%;background:#8e8e93;position:relative;transition:background var(--t-med)}
+.g-live.live{background:var(--green)}.g-live.down{background:var(--red)}
+.g-live.live::after{content:"";position:absolute;inset:-3px;border-radius:50%;background:inherit;opacity:.35;animation:g-breathe 2.4s ease-in-out infinite}
+.g-hsp{flex:1 1 0;min-width:4px}
+.g-hupd{flex:0 0 auto;font-size:11px;color:var(--mu);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.g-cog{flex:0 0 auto;appearance:none;border:0;background:transparent;color:var(--mu);width:36px;height:36px;margin:0 -8px 0 -4px;padding:0;border-radius:50%;
+  display:grid;place-items:center;cursor:pointer;transition:transform var(--t-med) var(--spring),background var(--t-med)}
+.g-cog:active{transform:rotate(40deg) scale(.92);background:var(--g-tint)}
+.g-cog svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.g-hdr .g-btn{flex:0 0 auto}
+
+/* ===== Flip to the settings face (in place: nothing opens outside the card) ===== */
+.g-flip{position:relative;perspective:1400px;max-width:100%}
+.g-face{-webkit-backface-visibility:hidden;backface-visibility:hidden;transition:transform .5s var(--ease);max-width:100%}
+/* The face that is not showing is display:none, so it can never add height to the chat frame. Both exist only mid-flip. */
+.g-back{display:none;position:absolute;top:0;left:0;right:0;transform:rotateY(180deg)}
+.g-flip.flipping{transition:height .5s var(--ease);overflow:hidden}
+.g-flip.flipping .g-back{display:block}
+.g-flip.flipped .g-front{transform:rotateY(-180deg)}
+.g-flip.flipped .g-back{transform:rotateY(0)}
+.g-flip.at-back .g-front{display:none}
+.g-flip.at-back .g-back{display:block;position:relative}
+.g-flip.instant .g-face{transition:none}
+
+/* ===== Settings face ===== */
+.g-set{display:flex;flex-direction:column;gap:14px}
+.g-sgroup{display:flex;flex-direction:column;gap:2px}
+.g-sgroup>.g-label{margin:0 2px 5px}
+.g-srows{background:var(--g-tint);border-radius:var(--r-md);overflow:hidden}
+.g-srow{display:flex;align-items:center;gap:10px;min-height:44px;padding:7px 12px;border-top:1px solid var(--g-edge-lo);flex-wrap:wrap}
+.g-srow:first-child{border-top:0}
+.g-srow>.l{flex:1 1 120px;min-width:0;font-size:14px;font-weight:550;line-height:1.25}
+.g-srow>.l small{display:block;font-size:11px;font-weight:500;color:var(--mu);margin-top:1px}
+.g-srow>.c{flex:0 1 auto;min-width:0;max-width:100%;display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.g-srow.stack>.c{flex:1 1 100%;justify-content:flex-start}
+.g-srow .g-seg{flex:1 1 auto;min-width:0}
+.g-srow .g-seg button{padding:6px 9px;font-size:12.5px}
+.g-srow.sub{min-height:0;padding:9px 12px 3px;font-size:11px;font-weight:700;color:var(--mu);letter-spacing:.04em;text-transform:uppercase}
+.g-srow.sub+.g-srow{border-top:0}
+.g-sw{appearance:none;border:0;padding:0;flex:0 0 auto;width:48px;height:29px;border-radius:999px;background:color-mix(in srgb,var(--fg) 18%,transparent);position:relative;cursor:pointer;
+  transition:background var(--t-med) var(--ease)}
+.g-sw::after{content:"";position:absolute;top:2px;left:2px;width:25px;height:25px;border-radius:50%;background:#fff;box-shadow:0 2px 5px rgba(0,0,0,.25);transition:transform var(--t-med) var(--spring)}
+.g-sw.on{background:var(--green)}.g-sw.on::after{transform:translateX(19px)}
+.g-step{display:inline-flex;align-items:center;gap:2px;background:var(--g-fill-strong);border-radius:999px;padding:2px}
+.g-step button{appearance:none;border:0;background:transparent;color:var(--fg);width:32px;height:30px;border-radius:999px;font:inherit;font-size:17px;font-weight:600;cursor:pointer;line-height:1}
+.g-step button:active{background:var(--g-tint)}
+.g-step output{min-width:46px;text-align:center;font-size:14px;font-weight:650;font-variant-numeric:tabular-nums}
+.g-opt{appearance:none;border:0;font:inherit;font-size:12.5px;font-weight:650;color:var(--mu);background:var(--g-fill-strong);padding:7px 11px;border-radius:999px;cursor:pointer;white-space:nowrap}
+.g-opt.on{color:#fff;background:var(--blue)}
+.g-swatch{appearance:none;border:0;padding:0;width:28px;height:28px;border-radius:50%;cursor:pointer;flex:0 0 auto;box-shadow:inset 0 0 0 1px var(--g-edge-lo);display:grid;place-items:center;font-size:10px;font-weight:800;color:#fff}
+.g-swatch.auto{background:conic-gradient(#ff453a,#ff9f0a,#30d158,#64d2ff,#0a84ff,#bf5af2,#ff453a)}
+.g-swatch.on{box-shadow:0 0 0 2px var(--cd),0 0 0 4px var(--fg)}
+.g-ask{display:flex;gap:6px;align-items:center}
+.g-ask input{flex:1;min-width:0}
+.g-sfoot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--mu)}
+.g-link{appearance:none;border:0;background:transparent;font:inherit;font-size:12.5px;font-weight:600;color:var(--blue);cursor:pointer;padding:8px 2px}
+.g-smsg{font-size:12px;color:var(--mu)}.g-smsg:empty{display:none}
+.g-hide{display:none!important}
+
+/* ===== Folded away: the chat has moved on, so the card is just its header until it is tapped ===== */
+.g-flip.g-folded .g-front .g-card>*:not(.g-hdr){display:none!important}
+.g-flip.g-folded .g-front .g-card{padding-top:10px;padding-bottom:10px;cursor:pointer}
+.g-flip.g-folded .g-hdr{margin:0 -2px;padding:0;border-bottom:0}
+.g-flip.g-folded .g-hupd{font-weight:600}
+.g-flip.g-folded .g-cog{opacity:.45}

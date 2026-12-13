@@ -1,0 +1,247 @@
+/* ===== Shared card runtime (injected via the GLASSJS marker, after window.__CARD__) =====
+   G.get / G.post      authenticated calls to the hub (this card's scoped token; no key ever leaves the card)
+   G.live({...})       the ONE poller per card, driven by the battery governor
+   G.on(type,sel,fn)   delegated events: templates never build inline onclick strings
+   G.esc               HTML-escapes & < > " '
+   Header + settings   every card gets a slim header and a flip-to-settings face, with no template code   */
+(function(){
+  const C=window.__CARD__||{base:'',id:'',tok:'',kind:'',title:'',icon:''};
+  const G=window.G={card:C,set:{},state:null,data:null};
+  const doc=document,root=doc.documentElement;
+  const E={'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
+  G.esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>E[c]);
+  G.$=i=>doc.getElementById(i);
+  const esc=G.esc;
+
+  // ---- authenticated transport ----
+  const hdr=(tok,cid,json)=>{const h={'X-Card-Token':tok||C.tok,'X-Card-Id':cid||C.id};if(json)h['Content-Type']='application/json';return h};
+  G.get=(path,o)=>fetch(C.base+path,{cache:'no-store',...(o||{}),headers:{...hdr(),...((o&&o.headers)||{})}});
+  // G.post(action, body, {cid, tok, quiet}): a tap. cid/tok let the inbox press another card's button with that card's own token.
+  G.post=async function(action,body,o){o=o||{};touch();
+    const r=await fetch(C.base+'/k/'+(o.cid||C.id)+'/act/'+action,{method:'POST',headers:hdr(o.tok,o.cid,true),body:JSON.stringify(body||{})});
+    const t=await r.text();if(!r.ok)throw new Error(t&&t.length<200?t:'Request failed ('+r.status+')');
+    if(!o.quiet)G.refresh();return t};
+  // G.say(text): a chat turn through the host app. Resolves true only when the host accepted it.
+  G.say=async function(text){const h=window.hermes;if(!h||typeof h.send!=='function')return false;
+    try{const r=h.send(String(text).slice(0,480));if(r&&typeof r.then==='function'){const a=await r;return !(a&&a.ok===false)}return true}catch(_){return false}};
+  G.on=function(type,sel,fn){doc.addEventListener(type,e=>{const el=e.target&&e.target.closest&&e.target.closest(sel);if(el)fn(el,e)})};
+  G.on('click','[data-say]',el=>{G.say(el.dataset.say).then(ok=>{if(!ok)G.toast('Open this card in the Hermes app to do that')})});
+
+  // ---- battery governor ----
+  // The iOS app keeps every card in a chat alive and reports each one as visible, so visibility alone is useless.
+  // A card polls at full rate only while it is being used (touched, or its data just changed); then slowly; then it
+  // stops: zero timers, zero requests. Returning to the app does NOT wake old cards: each does one jittered refresh
+  // and goes back to sleep unless something changed. A running job keeps a slow floor instead of freezing.
+  const PROF={saver:{mul:2,hot:20e3,slow:45e3,stop:90e3,floor:60e3},
+              normal:{mul:1,hot:60e3,slow:20e3,stop:180e3,floor:30e3},
+              fast:{mul:.67,hot:120e3,slow:10e3,stop:300e3,floor:15e3}};
+  let prof=PROF.normal,live=null,timer=null,inflight=false,ended=false,onScreen=true,softT=null;
+  let lastTouch=Date.now(),lastHot=Date.now(),lastOk=0,fails=0,streak=0,noisy=false,first=true;
+  let n=0,sv='',cv='',lastV=null;
+  const visible=()=>onScreen&&doc.visibilityState==='visible';
+  const idle=()=>Date.now()-Math.max(lastTouch,noisy?0:lastHot);
+  function nextDelay(){if(!live||ended||G.folded||!visible())return null;
+    const base=Math.max(1000,(live.interval||1500)*prof.mul),i=idle();
+    if(fails)return Math.min(30000,base*Math.pow(2,Math.min(fails,5)));
+    if(i<prof.hot)return base;
+    if(i<prof.stop)return Math.max(base,prof.slow);
+    if(live.floor&&G.data&&live.floor(G.data))return Math.max(base,prof.floor);
+    return null}
+  function schedule(){clearTimeout(timer);timer=null;const d=nextDelay();if(d!=null)timer=setTimeout(tick,d);status()}
+  async function tick(){if(inflight||!live)return;clearTimeout(timer);timer=null;inflight=true;
+    try{const r=await G.get('/k/'+C.id+'?since='+n+'&sv='+encodeURIComponent(sv)+'&cv='+cv);
+      if(!r.ok)throw new Error(r.status===403?'forbidden':r.status===404?'gone':'http '+r.status);
+      const d=await r.json();fails=0;lastOk=Date.now();
+      const changed=!first&&((d.events&&d.events.length>0)||('state' in d)||d.v!==lastV);
+      if(changed){streak++;if(streak>40)noisy=true;if(!noisy)lastHot=Date.now()}else{streak=0;noisy=false}
+      first=false;n=d.n==null?n:d.n;lastV=d.v;if(d.sv!=null)sv=String(d.sv);if(d.cv!=null)cv=String(d.cv);
+      if('state' in d)G.state=d.state;G.data=d;
+      if(d.title)setTitle(d.title);
+      if(d.cfg)applyCfg(d.cfg);
+      if('retired' in d)G.retire(!!d.retired);
+      try{live.onData&&live.onData(d,G.state)}catch(e){console.error(e)}
+      if(live.done&&live.done(d,G.state))ended=true;
+    }catch(e){fails++;if(e.message==='gone'||e.message==='forbidden'){ended=true;G.gone=e.message}
+      try{live.onError&&live.onError(e,fails)}catch(_){}}
+    inflight=false;schedule()}
+  G.live=function(o){live=o;ended=false;first=true;tick();return G};
+  // G.refresh(full): poll now. full=true asks for the whole state again.
+  G.refresh=function(full){if(!live||G.folded)return;if(full)sv='';if(ended&&!full)return;if(full)ended=false;if(inflight){setTimeout(()=>G.refresh(full),150);return}tick()};
+  G.awake=()=>!!timer||inflight;
+  G.hot=()=>{lastHot=Date.now()};
+  function touch(){if(G.folded)return;const asleep=!timer&&!inflight;lastTouch=Date.now();armRefold();if(asleep&&live&&!ended)tick()}
+  ['pointerdown','keydown','input','focusin'].forEach(ev=>doc.addEventListener(ev,touch,{passive:true,capture:true}));
+  // back in view: one cheap look (jittered so thirty cards don't fire together), and no heat
+  function soft(){if(!live||ended||G.folded||timer||inflight)return;clearTimeout(softT);softT=setTimeout(()=>{if(visible()&&!timer&&!inflight)tick()},200+Math.random()*2800)}
+  function hidden(){clearTimeout(timer);timer=null;clearTimeout(softT);status()}
+  doc.addEventListener('visibilitychange',()=>{visible()?soft():hidden()});
+  try{new IntersectionObserver(es=>{const was=onScreen;onScreen=es[es.length-1].isIntersecting;if(onScreen&&!was)soft();else if(!onScreen)hidden()},{threshold:0}).observe(root)}catch(_){}
+  // ---- fold away ----
+  // The hub counts the user's messages since this card was posted. Once the chat has moved on it reports the card as
+  // retired, and the card folds to its header: no timers, no requests, animations paused, until the header is tapped.
+  let retired=false,opened=false,refoldT=null;G.folded=false;
+  function fold(){if(G.folded||!flip||flip.classList.contains('at-back')||flip.classList.contains('flipping'))return;
+    G.folded=true;opened=false;clearTimeout(timer);timer=null;clearTimeout(softT);clearTimeout(refoldT);flip.classList.add('g-folded');status()}
+  function unfold(){if(!G.folded)return;G.folded=false;opened=true;flip.classList.remove('g-folded');lastTouch=Date.now();armRefold();
+    if(live&&!ended)tick();else status()}
+  function armRefold(){clearTimeout(refoldT);refoldT=null;if(!retired||G.folded)return;
+    refoldT=setTimeout(()=>{if(retired&&Date.now()-lastTouch>=prof.stop-50)fold();else armRefold()},prof.stop)}
+  // G.retire(true): called from the poll. Folds unless the user has opened the card and is still using it.
+  G.retire=function(on){retired=!!on;if(!retired){clearTimeout(refoldT);opened=false;if(G.folded)unfold();return}
+    if(!opened)fold();else if(!refoldT)armRefold()};
+  doc.addEventListener('click',e=>{if(!G.folded)return;const h=e.target&&e.target.closest&&e.target.closest('.g-hdr');
+    if(h){e.stopPropagation();e.preventDefault();unfold()}},true);      // capture: the cog only unfolds while folded
+  // G.every(ms, fn): a local repaint clock (elapsed time, countdowns) that only runs while the card is awake
+  const clocks=[];let clockT=null;
+  G.every=function(ms,fn){clocks.push({ms,fn,last:0})};
+  function runClocks(on){if(on&&!clockT){clockT=setInterval(()=>{const now=Date.now();agoText();clocks.forEach(c=>{if(now-c.last>=c.ms-30){c.last=now;try{c.fn()}catch(e){}}})},1000)}
+    else if(!on&&clockT){clearInterval(clockT);clockT=null}}
+
+  // ---- status -> header dot + "updated Ns ago" ----
+  let hEl=null,dotEl=null,updEl=null,titleEl=null;
+  function agoText(){if(!updEl)return;
+    if(G.folded){updEl.textContent='tap to open';return}
+    if(fails>=2){updEl.textContent=G.gone==='gone'?'card expired':"can't reach the service";return}
+    if(!lastOk){updEl.textContent='connecting…';return}
+    if(!G.awake()){updEl.textContent='updated '+new Date(lastOk).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});return}
+    const s=Math.max(0,Math.round((Date.now()-lastOk)/1000));updEl.textContent='updated '+(s<2?'just now':s<60?s+'s ago':Math.floor(s/60)+'m ago')}
+  function status(){const awake=G.awake()&&!G.folded,down=fails>=2&&!G.folded;
+    G.status=G.folded?'folded':down?'down':awake?'live':'asleep';
+    root.classList.toggle('g-off',!awake);
+    if(dotEl){dotEl.className='g-live '+(down?'down':awake?'live':'');dotEl.title=G.folded?'Folded away. Tap to open':down?"Can't reach the card service. Is Tailscale on?":awake?'Live':'Asleep. Tap the card to wake it'}
+    runClocks(awake);agoText()}
+  function setTitle(t){if(titleEl&&t&&titleEl.textContent!==t)titleEl.textContent=t}
+
+  // ---- iOS: no focus-zoom, and undo any zoom when the keyboard closes ----
+  const VP='width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover';
+  let vm=doc.querySelector('meta[name=viewport]');
+  if(!vm){vm=doc.createElement('meta');vm.name='viewport';(doc.head||root).appendChild(vm)}
+  vm.setAttribute('content',VP);
+  doc.addEventListener('focusout',e=>{
+    if(!/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))return;
+    setTimeout(()=>{vm.setAttribute('content',VP+',minimum-scale=1');
+      requestAnimationFrame(()=>vm.setAttribute('content',VP));
+      if(window.visualViewport&&visualViewport.scale>1.01)window.scrollTo(0,window.scrollY);
+      if(doc.scrollingElement)doc.scrollingElement.scrollLeft=0},60)},true);
+  window.addEventListener('scroll',()=>{if(window.scrollX)window.scrollTo(0,window.scrollY)},{passive:true});
+  setTimeout(()=>doc.body&&doc.body.classList.add('g-settled'),1300);
+
+  // ---- small UI helpers ----
+  const reduced=()=>matchMedia('(prefers-reduced-motion:reduce)').matches;
+  G.count=function(el,to,o){o=o||{};if(!el)return;const from=parseFloat(el.dataset.v||'0')||0;to=+to||0;el.dataset.v=to;
+    if(from===to||reduced()||!G.awake()){el.textContent=(o.prefix||'')+to.toFixed(o.dec||0)+(o.suffix||'');return}
+    const t0=performance.now(),d=o.ms||650;(function f(t){const k=Math.min(1,(t-t0)/d),e=1-Math.pow(1-k,3);
+      el.textContent=(o.prefix||'')+(from+(to-from)*e).toFixed(o.dec||0)+(o.suffix||'');if(k<1)requestAnimationFrame(f)})(t0)};
+  G.seg=function(c){if(!c)return;let th=c.querySelector('.g-thumb');if(!th){th=doc.createElement('i');th.className='g-thumb';c.prepend(th)}
+    const on=c.querySelector('button.on');if(!on){th.style.width='0';return}th.style.left=on.offsetLeft+'px';th.style.width=on.offsetWidth+'px'};
+  G.toast=function(msg){let t=doc.querySelector('.g-toast');if(!t){t=doc.createElement('div');t.className='g-toast';doc.body.appendChild(t)}
+    t.textContent=msg;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),2200)};
+  // keyed patch: swaps only when the html changed, keeps scroll. New [data-k] children animate in, but never while
+  // animations are paused (an entrance animation that starts paused would leave the element at opacity 0).
+  G.patch=function(c,html){if(!c||c._h===html)return false;const seen=new Set([...c.querySelectorAll('[data-k]')].map(e=>e.dataset.k));
+    const st=c.scrollTop;c.innerHTML=html;c._h=html;c.scrollTop=st;
+    if(doc.body.classList.contains('g-settled')&&!root.classList.contains('g-off'))c.querySelectorAll('[data-k]').forEach(e=>{if(!seen.has(e.dataset.k))e.classList.add('g-appear')});
+    return true};
+
+  // ---- header + settings face (built around whatever the template rendered) ----
+  let flip=null,front=null,back=null,setBox=null,cfg=null,scope='kind',saveT=null,pending={};
+  const COG='<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2-1.5-2-3.4-2.3 1a7.6 7.6 0 0 0-1.8-1L15 3.5h-4l-.4 2.6a7.6 7.6 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.5a7.6 7.6 0 0 0 0 2l-2 1.5 2 3.4 2.4-1a7.6 7.6 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.6 7.6 0 0 0 1.7-1l2.4 1 2-3.4z"/></svg>';
+  function build(){const stage=doc.querySelector('.g-stage')||doc.body;
+    const card=stage.querySelector('.glass,.g-card')||stage.firstElementChild;if(!card||flip)return;
+    card.classList.add('g-card');
+    flip=doc.createElement('div');flip.className='g-flip';card.parentNode.insertBefore(flip,card);
+    front=doc.createElement('div');front.className='g-face g-front';front.appendChild(card);
+    back=doc.createElement('div');back.className='g-face g-back glass g-card';back.setAttribute('aria-hidden','true');
+    flip.appendChild(front);flip.appendChild(back);
+    hEl=doc.createElement('div');hEl.className='g-hdr';
+    hEl.innerHTML='<span class=g-hic>'+esc(C.icon)+'</span><span class=g-htitle>'+esc(C.title)+'</span><i class=g-live></i><span class=g-hsp></span>'+
+      '<span class=g-hupd>connecting…</span><button type=button class=g-cog data-g=cog aria-label="Card settings">'+COG+'</button>';
+    card.insertBefore(hEl,card.firstChild);
+    dotEl=hEl.querySelector('.g-live');updEl=hEl.querySelector('.g-hupd');titleEl=hEl.querySelector('.g-htitle');
+    back.innerHTML='<div class=g-hdr><span class=g-hic>⚙️</span><span class=g-htitle>'+esc(C.title)+' settings</span><span class=g-hsp></span>'+
+      '<button type=button class="g-btn sm tint" data-g=done>Done</button></div><div class=g-set id=gSet><div class=g-sub>Loading settings…</div></div>';
+    setBox=back.querySelector('#gSet')}
+  function flipTo(toBack){if(!flip)return;const cur=flip.classList.contains('at-back')||flip.classList.contains('flipped');if(cur===toBack)return;
+    const fromEl=toBack?front:back,toEl=toBack?back:front;back.setAttribute('aria-hidden',toBack?'false':'true');
+    if(reduced()){flip.classList.add('instant');flip.classList.toggle('flipped',toBack);flip.classList.toggle('at-back',toBack);void flip.offsetWidth;flip.classList.remove('instant');if(toBack)renderSettings(true);return}
+    const h0=fromEl.offsetHeight;flip.style.height=h0+'px';flip.classList.remove('at-back');flip.classList.add('flipping');
+    if(toBack)renderSettings(true);   // after the face is displayed, so the segmented thumbs can be measured
+    if(!toBack){flip.classList.add('instant','flipped');void flip.offsetWidth;flip.classList.remove('instant')}
+    void flip.offsetWidth;flip.classList.toggle('flipped',toBack);flip.style.height=toEl.offsetHeight+'px';
+    clearTimeout(flip._t);flip._t=setTimeout(()=>{flip.classList.remove('flipping');flip.classList.toggle('at-back',toBack);flip.style.height=''},520)}
+  G.on('click','[data-g=cog]',()=>flipTo(true));
+  G.on('click','[data-g=done]',()=>{flushSave();flipTo(false)});
+
+  const GROUPS=['Visuals','Deliverables','Live'];
+  function field(f,v){const id=esc(f.id);
+    if(f.type==='toggle')return '<button type=button role=switch aria-checked="'+(!!v)+'" class="g-sw'+(v?' on':'')+'" data-set="'+id+'" data-t=toggle></button>';
+    if(f.type==='select'){const o=f.options||[];
+      if(o.length<=3&&o.reduce((n,x)=>n+String(x[1]).length,0)<=18)return '<div class=g-seg data-seg="'+id+'">'+o.map(x=>'<button type=button class="'+(x[0]===v?'on':'')+'" data-set="'+id+'" data-t=select data-v="'+esc(x[0])+'">'+esc(x[1])+'</button>').join('')+'</div>';
+      return o.map(x=>'<button type=button class="g-opt'+(x[0]===v?' on':'')+'" data-set="'+id+'" data-t=select data-v="'+esc(x[0])+'">'+esc(x[1])+'</button>').join('')}
+    if(f.type==='color')return (f.options||[]).map(x=>{const c=x[0],safe=/^#[0-9a-f]{6}$/i.test(c)?c:'';
+      return '<button type=button class="g-swatch'+(c==='auto'?' auto':'')+(c===v?' on':'')+'" data-set="'+id+'" data-t=select data-v="'+esc(c)+'"'+(safe?' style="background:'+safe+'"':'')+' aria-label="'+esc(c)+'"></button>'}).join('');
+    if(f.type==='time')return '<div class=g-step><button type=button data-set="'+id+'" data-t=time data-d="-15" aria-label="Earlier">−</button><output>'+esc(v||'Off')+'</output>'+
+      '<button type=button data-set="'+id+'" data-t=time data-d="15" aria-label="Later">+</button></div>'+(v?'<button type=button class=g-opt data-set="'+id+'" data-t=time data-d="off">Off</button>':'');
+    if(f.type==='number')return '<div class=g-step><button type=button data-set="'+id+'" data-t=number data-d="-1" aria-label="Less">−</button><output>'+esc(v)+'</output>'+
+      '<button type=button data-set="'+id+'" data-t=number data-d="1" aria-label="More">+</button></div>';
+    if(f.type==='text')return '<input class=g-input data-set="'+id+'" data-t=text maxlength="'+(+f.max_len||200)+'" value="'+esc(v||'')+'" placeholder="'+esc(f.placeholder||'')+'" autocomplete=off>';
+    return ''}
+  function renderSettings(force){if(!setBox)return;if(!force&&!(flip.classList.contains('at-back')||flip.classList.contains('flipping')))return;if(!cfg){setBox.innerHTML='<div class=g-sub>Loading settings…</div>';return}
+    if(setBox.contains(doc.activeElement)&&doc.activeElement.tagName==='INPUT')return;   // never re-render under the keyboard
+    const groups=[],by={};cfg.schema.forEach(f=>{if(!by[f.group]){by[f.group]=[];groups.push(f.group)}by[f.group].push(f)});
+    groups.sort((a,b)=>(GROUPS.indexOf(a)<0?-1:GROUPS.indexOf(a))-(GROUPS.indexOf(b)<0?-1:GROUPS.indexOf(b)));
+    let h='';groups.forEach(g=>{h+='<div class=g-sgroup><div class=g-label>'+esc(g)+'</div><div class=g-srows>';
+      by[g].forEach(f=>{const v=cfg.values[f.id];
+        if(f.type==='sections'){const hid=v||[];h+='<div class="g-srow sub">Show</div>';(f.options||[]).forEach(o=>{h+='<div class=g-srow><div class=l>'+esc(o[1])+'</div><div class=c>'+
+          '<button type=button role=switch aria-checked="'+(hid.indexOf(o[0])<0)+'" class="g-sw'+(hid.indexOf(o[0])<0?' on':'')+'" data-set="'+esc(f.id)+'" data-t=section data-v="'+esc(o[0])+'"></button></div></div>'});return}
+        const stack=f.type==='text'||f.type==='color'||(f.type==='select'&&(f.options||[]).reduce((n,x)=>n+String(x[1]).length,0)>8);
+        let hint=f.hint||'';if(f.id==='mute'&&cfg.values.mute_until)hint='Muted until '+new Date(cfg.values.mute_until*1000).toLocaleString([],{weekday:'short',hour:'2-digit',minute:'2-digit'});
+        h+='<div class="g-srow'+(stack?' stack':'')+'"><div class=l>'+esc(f.label)+(hint?'<small>'+esc(hint)+'</small>':'')+'</div><div class=c>'+field(f,v)+'</div></div>'});
+      h+='</div></div>'});
+    h+='<div class=g-sgroup><div class=g-label>Ask Hermes to change this card…</div><div class=g-ask><input class=g-input id=gAsk maxlength=300 placeholder="e.g. add my gym class to this" enterkeyhint=send autocomplete=off>'+
+       '<button type=button class="g-btn sm tint" data-g=ask>Send</button></div></div>';
+    h+='<div class=g-sfoot>'+(cfg.single?'<span>Applies to this card everywhere it appears.</span>':
+        '<div class=g-seg data-seg=scope style="flex:1 1 220px"><button type=button class="'+(scope==='kind'?'on':'')+'" data-g=scope data-v=kind>All '+esc(C.kind)+' cards</button>'+
+        '<button type=button class="'+(scope==='card'?'on':'')+'" data-g=scope data-v=card>Just this card</button></div>')+
+       '<button type=button class=g-link data-g=reset>Reset</button></div><div class=g-smsg id=gSmsg></div>';
+    setBox.innerHTML=h;setBox.querySelectorAll('.g-seg').forEach(G.seg)}
+  function setVal(id,v){if(!cfg)return;cfg.values[id]=v;pending[id]=v;applySettings(cfg.values);renderSettings();clearTimeout(saveT);saveT=setTimeout(flushSave,350)}
+  async function flushSave(){clearTimeout(saveT);const vals=pending;pending={};if(!Object.keys(vals).length)return;
+    try{const t=await G.post('settings',{values:vals,scope:scope},{quiet:true});applyCfg(JSON.parse(t));msg('Saved')}
+    catch(e){msg("Couldn't save: "+e.message)}}
+  function msg(t){const m=G.$('gSmsg');if(m){m.textContent=t;clearTimeout(m._h);m._h=setTimeout(()=>{m.textContent=''},2500)}}
+  function schemaOf(id){return cfg&&cfg.schema.find(f=>f.id===id)}
+  G.on('click','[data-set]',el=>{const id=el.dataset.set,t=el.dataset.t,f=schemaOf(id);if(!f)return;const cur=cfg.values[id];
+    if(t==='toggle')setVal(id,!cur);
+    else if(t==='select')setVal(id,el.dataset.v);
+    else if(t==='section'){const hid=(cur||[]).slice(),k=el.dataset.v,i=hid.indexOf(k);i<0?hid.push(k):hid.splice(i,1);setVal(id,hid)}
+    else if(t==='number'){const st=+f.step||1,lo=f.min==null?-1e9:+f.min,hi=f.max==null?1e9:+f.max;setVal(id,Math.max(lo,Math.min(hi,(+cur||0)+st*(+el.dataset.d))))}
+    else if(t==='time'){if(el.dataset.d==='off'){setVal(id,'');return}
+      let m=cur?(+cur.slice(0,2))*60+(+cur.slice(3,5)):(+el.dataset.d>0?7*60-15:7*60+15);m=((m+(+el.dataset.d))%1440+1440)%1440;
+      setVal(id,String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0'))}});
+  G.on('change','input[data-set]',el=>setVal(el.dataset.set,el.value));
+  G.on('click','[data-g=scope]',el=>{scope=el.dataset.v;renderSettings()});
+  G.on('click','[data-g=reset]',async()=>{pending={};try{applyCfg(JSON.parse(await G.post('settings',{values:{},scope:scope,reset:true},{quiet:true})));renderSettings();msg('Reset')}catch(e){msg(e.message)}});
+  async function ask(){const i=G.$('gAsk');const v=i&&i.value.trim();if(!v)return;
+    const ok=await G.say('Change the "'+C.title+'" live card (kind '+C.kind+', id '+C.id+'): '+v);
+    if(ok){i.value='';msg('Sent to Hermes')}else msg('Open this card in the Hermes app to ask Hermes')}
+  G.on('click','[data-g=ask]',ask);
+  G.on('keydown','#gAsk',(el,e)=>{if(e.key==='Enter'){e.preventDefault();ask()}});
+
+  // ---- settings applied live (old copies of a card pick them up on their next poll) ----
+  const setFns=[];G.onSettings=fn=>{setFns.push(fn);if(cfg)try{fn(G.set)}catch(e){}};
+  function applySettings(v){G.set=v||{};
+    root.dataset.density=v.density==='compact'?'compact':'comfortable';
+    if(v.accent&&/^#[0-9a-f]{6}$/i.test(v.accent))root.style.setProperty('--blue',v.accent);else root.style.removeProperty('--blue');
+    let st=G.$('gSecStyle');if(!st){st=doc.createElement('style');st.id='gSecStyle';doc.head.appendChild(st)}
+    st.textContent=(v.hidden_sections||[]).filter(s=>/^[a-z0-9_-]+$/i.test(s)).map(s=>'[data-sec="'+s+'"]{display:none!important}').join('');
+    const p=PROF[v.refresh]||PROF.normal;if(p!==prof){prof=p;if(live&&!inflight)schedule()}
+    setFns.forEach(fn=>{try{fn(G.set)}catch(e){console.error(e)}})}
+  function applyCfg(c){if(!c||!c.schema)return;const own=cfg?scope:(c.own&&c.own.length?'card':'kind');cfg=c;scope=c.single?'kind':own;cv=String(c.v);
+    Object.keys(pending).forEach(k=>{cfg.values[k]=pending[k]});applySettings(cfg.values);
+    renderSettings()}
+  G.flip=flipTo;
+
+  if(doc.body)build();else doc.addEventListener('DOMContentLoaded',build);
+  status();
+})();

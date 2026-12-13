@@ -1,0 +1,12 @@
+cardhub/config.json
+cardhub/cards/
+cardhub/out/
+cardhub/**/state.json
+__pycache__/
+*.pyc
+.env
+*.bak
+cardhub/data/
+cardhub/install.json
+node_modules/
+tests/node_modules/

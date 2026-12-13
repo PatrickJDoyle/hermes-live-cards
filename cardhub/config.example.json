@@ -1,0 +1,31 @@
+{
+  "_comment": "install.sh writes config.json (mode 0600) from this. Keys starting with _ are ignored. Paths accept ~ and $VARS.",
+
+  "admin_key": "GENERATED-BY-INSTALL-SH",
+  "card_secret": "GENERATED-BY-INSTALL-SH",
+  "base": "https://<machine>.<tailnet>.ts.net:9446",
+  "port": 8663,
+  "bind": "127.0.0.1",
+
+  "hermes_home": "~/.hermes",
+  "hermes_bin": "",
+  "hermes_python": "",
+  "hermes_agent_dir": "",
+  "api_url": "http://127.0.0.1:8642",
+  "api_key": "",
+
+  "owner_name": "The user",
+  "timezone": "",
+  "location": {"name": "Home", "lat": null, "lon": null},
+  "library_dirs": [["~/.hermes/cache/scratch", "Scratch"]],
+  "protected_jobs": [],
+
+  "apps": {"takeover": false},
+  "app_dirs": [],
+  "push": true,
+  "post_cards": true,
+
+  "today": {"calendar_command": ""},
+  "draft": {"send_command": ""},
+  "takeover": {"browsers": {}}
+}

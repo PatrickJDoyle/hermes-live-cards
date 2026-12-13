@@ -1,0 +1,113 @@
+<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<!--GLASS-->
+<style>
+.top{display:flex;gap:10px;align-items:center}
+.top .g-sub{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.reason{margin-top:10px;padding:10px 12px;font-size:13.5px;line-height:1.45;overflow-wrap:anywhere}
+.reason b{font-weight:650}
+.bar{display:flex;gap:6px;margin-top:10px;align-items:center;flex-wrap:wrap}
+.bar .g-seg{flex:1 1 100%;min-width:0}
+.tabs{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;margin-top:10px}.tabs::-webkit-scrollbar{display:none}
+.tabs .g-chip{cursor:pointer;flex:0 0 auto;max-width:200px;overflow:hidden;text-overflow:ellipsis;padding:6px 11px;font-size:12px;border:0;font-family:inherit}
+.tabs .g-chip.on{background:var(--blue);color:#fff}
+.screen{position:relative;margin-top:10px;border-radius:16px;overflow:hidden;background:#111;min-height:180px;touch-action:none;
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.08),0 6px 14px -8px rgba(0,0,0,.4)}
+.screen img{display:block;width:100%;height:auto;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.screen .wait{position:absolute;inset:0;display:grid;place-items:center;color:#aaa;font-size:13px;padding:12px;text-align:center}
+.rip{position:absolute;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;border:2px solid var(--blue);background:color-mix(in srgb,var(--blue) 25%,transparent);
+  pointer-events:none;animation:rip .5s var(--ease) forwards}
+@keyframes rip{from{transform:scale(.4);opacity:1}to{transform:scale(1);opacity:0}}
+.badge{position:absolute;top:8px;left:8px;display:flex;gap:6px;align-items:center;font-size:11px;font-weight:700;color:#fff;background:rgba(0,0,0,.45);padding:4px 9px;border-radius:999px}
+.badge i{width:7px;height:7px;border-radius:50%;background:#30d158;display:inline-block}
+.type{display:flex;gap:6px;margin-top:10px}
+.type input{flex:1;min-width:0}
+.keys{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:8px}
+.keys .g-btn{min-width:0;padding:10px 4px;font-size:14px;overflow:hidden;text-overflow:ellipsis}
+.vault{margin-top:8px;padding:10px 12px}
+.vault .vi{display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--g-edge-lo)}
+.vault .vi:first-of-type{border-top:0}
+.vault .vi span{flex:1;min-width:0;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vault .vi small{display:block;color:var(--mu);font-size:11px}
+.foot{display:flex;gap:8px;margin-top:12px}
+.foot .g-btn{flex:1;padding:13px;min-width:0}
+.note{font-size:11.5px;color:var(--mu);margin-top:8px;line-height:1.4}
+.done{margin-top:12px;padding:14px;font-size:14px;overflow-wrap:anywhere}
+.err{color:var(--red);font-size:13px;margin-top:8px}
+.paused{position:absolute;inset:0;display:grid;place-items:center;background:rgba(0,0,0,.55);color:#fff;font-weight:700;font-size:15px;cursor:pointer;padding:12px;text-align:center}
+.hide{display:none!important}
+</style></head><body><div class=g-stage><div class="glass g-card g-in">
+<div class=top><div class=g-sub id=sub>Connecting…</div></div>
+<div class="reason g-inset hide" id=reason></div>
+<div id=live class=hide>
+ <div class=bar><div class=g-seg id=bseg></div>
+  <button type=button class="g-btn sm" id=phoneb data-a=phone>📱 Phone size</button>
+  <button type=button class="g-btn sm" data-a=reload>↻ Reload</button>
+  <button type=button class="g-btn sm" data-a=vault>🔑 Fill from vault</button></div>
+ <div class="vault g-inset hide" id=vault></div>
+ <div class=tabs id=tabs></div>
+ <div class=screen id=scr><div class=wait id=wait>Waiting for the first frame…</div><img id=img alt=""><div class="paused hide" id=paused>▶︎ Paused to save battery. Tap to resume</div><div class=badge><i></i><span id=fps>LIVE</span></div></div>
+ <div class=type><input class=g-input id=txt placeholder="Type into the focused field…" autocomplete=off autocapitalize=off autocorrect=off spellcheck=false enterkeyhint=send><button type=button class="g-btn tint" data-a=type>Type</button></div>
+ <div class=keys><button type=button class=g-btn data-key=Enter>Enter ⏎</button><button type=button class=g-btn data-key=Backspace>Delete ⌫</button><button type=button class=g-btn data-key=Tab>Next ⇥</button>
+  <button type=button class=g-btn data-scroll="-500">Up ↑</button><button type=button class=g-btn data-scroll="500">Down ↓</button><button type=button class=g-btn data-a=back>‹ Back</button></div>
+ <div class=note>Tap the screen to click. Swipe up or down on it to scroll. For passwords, use “Fill from vault”: the password goes from the vault to the page on the server and never through this card. Hermes's own browser tools are paused while you hold control.</div>
+ <div class=foot><button type=button class="g-btn ghost" data-a=giveup>I can't</button><button type=button class="g-btn green" data-a=handback>Done, hand back ✓</button></div>
+</div>
+<div class="done g-inset hide" id=done></div>
+<div class=err id=err></div>
+</div></div>
+<!--GLASSJS-->
+<script>
+const {esc,$}=G;let S=null,fn=-1,looping=false,frames=0,lastF=Date.now(),url0=null,dragY=null,moved=false,lastAct=Date.now();
+const scr=$('scr'),img=$('img');
+async function post(a,b){$('err').textContent='';try{return await G.post(a,b,{quiet:!['handback','giveup','tab','browser','phone'].includes(a)})}
+ catch(e){$('err').textContent=/fetch|network/i.test(e.message)?"Can't reach the card service. Is Tailscale on?":e.message}}
+function sendText(){const v=$('txt').value;if(!v)return;$('txt').value='';post('text',{text:v})}
+// any typing or tapping in the card counts as activity, so the stream doesn't pause while you type
+['pointerdown','keydown','input'].forEach(ev=>document.addEventListener(ev,()=>{lastAct=Date.now()},true));
+G.on('keydown','#txt',(el,e)=>{if(e.key==='Enter'){e.preventDefault();sendText()}});
+G.on('click','[data-key]',el=>post('key',{key:el.dataset.key}));
+G.on('click','[data-scroll]',el=>post('scroll',{dy:+el.dataset.scroll}));
+G.on('click','[data-tab]',el=>{fn=-1;post('tab',{id:el.dataset.tab})});
+G.on('click','[data-b]',el=>{if(S&&el.dataset.b!==S.browser){fn=-1;$('wait').classList.remove('hide');post('browser',{browser:el.dataset.b})}});
+G.on('click','[data-fill]',async el=>{el.disabled=true;const t=await post('vault_fill',{id:el.dataset.fill});if(t){G.toast(t);$('vault').classList.add('hide')}el.disabled=false});
+G.on('click','[data-a]',async el=>{const a=el.dataset.a;
+ if(a==='type')sendText();
+ else if(a==='phone'){fn=-1;post('phone',{on:!(S&&S.phone)})}
+ else if(a==='vault'){const v=$('vault');if(!v.classList.contains('hide')){v.classList.add('hide');return}
+  v.classList.remove('hide');v.innerHTML='<div class=g-sub>Looking in the vault…</div>';const t=await post('vault_list',{});if(!t){v.classList.add('hide');return}
+  let d={};try{d=JSON.parse(t)}catch(_){}
+  v.innerHTML=d.error?'<div class=g-sub>'+esc(d.error)+'</div>':(d.items||[]).length?(d.items.map(i=>'<div class=vi><span>'+esc(i.label)+(i.hint?'<small>'+esc(i.hint)+'</small>':'')+'</span><button type=button class="g-btn sm tint" data-fill="'+esc(i.id)+'">Fill</button></div>').join(''))
+   :'<div class=g-sub>Nothing in the vault for '+esc(d.host||'this site')+'. Ask Hermes for a vault card to add it.</div>'}
+ else if(['reload','back','giveup','handback'].includes(a))post(a)});
+function frac(e){const r=img.getBoundingClientRect(),s=scr.getBoundingClientRect();return {x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height,px:e.clientX-s.left,py:e.clientY-s.top}}
+$('paused').addEventListener('pointerup',e=>{e.stopPropagation();lastAct=Date.now();$('paused').classList.add('hide');frameLoop()});
+scr.addEventListener('pointerdown',e=>{dragY=e.clientY;moved=false});
+scr.addEventListener('pointermove',e=>{if(dragY!==null&&Math.abs(e.clientY-dragY)>12)moved=true});
+scr.addEventListener('pointerup',e=>{if(e.target.id==='paused')return;if(dragY===null||!img.naturalWidth)return;const dy=dragY-e.clientY;dragY=null;
+ if(moved){const r=img.getBoundingClientRect();post('scroll',{dy:Math.round(dy/r.height*(S&&S.h||800)*1.6)});return}
+ const f=frac(e);if(f.x<0||f.x>1||f.y<0||f.y>1)return;const d=document.createElement('i');d.className='rip';d.style.left=f.px+'px';d.style.top=f.py+'px';scr.appendChild(d);setTimeout(()=>d.remove(),520);
+ post('tap',{x:f.x,y:f.y})});
+const nap=ms=>new Promise(r=>setTimeout(r,ms));
+// The frame stream is this card's biggest cost: it pauses after a quiet spell and never runs while the page is hidden.
+async function frameLoop(){if(looping)return;looping=true;
+ while(S&&S.phase==='live'){
+  if(Date.now()-lastAct>(+G.set.pause_after||60)*1000){$('paused').classList.remove('hide');break}
+  if(G.folded){$('paused').classList.remove('hide');break}
+  if(document.visibilityState!=='visible'){await nap(1000);continue}
+  try{const r=await G.get('/x/takeover/frame?after='+fn);
+   if(r.status===200){fn=+(r.headers.get('X-Frame')||fn+1);const u=URL.createObjectURL(await r.blob());img.onload=()=>{if(url0)URL.revokeObjectURL(url0);url0=u};img.src=u;$('wait').classList.add('hide');frames++}
+   else if(r.status!==204)await nap(1500)
+  }catch(e){$('err').textContent="Can't reach the browser stream. Is Tailscale on?";await nap(2000)}
+  const now=Date.now();if(now-lastF>2000){$('fps').textContent='LIVE · '+(frames/((now-lastF)/1000)).toFixed(1)+' fps';frames=0;lastF=now}
+ }looping=false}
+function render(){if(!S)return;const live=S.phase==='live';
+ $('live').classList.toggle('hide',!live);$('done').classList.toggle('hide',live);
+ $('sub').textContent=live?(S.host||'')+(S.title?' · '+S.title:''):({done:'Handed back to Hermes',gaveup:'Returned to Hermes',error:'Not connected'}[S.phase]||S.phase||'');
+ const rs=$('reason');rs.classList.toggle('hide',!S.reason||!live);rs.innerHTML=S.reason?'<b>Hermes needs you:</b> '+esc(S.reason):'';
+ if(!live)$('done').innerHTML=S.phase==='done'?'<b>Handed back ✓</b><br><span class=g-sub>Hermes is carrying on from here.</span>':S.phase==='gaveup'?'<b>Returned to Hermes</b><br><span class=g-sub>It knows you couldn\'t finish it.</span>':'<b>'+esc(S.reason||'Not connected')+'</b>';
+ $('phoneb').classList.toggle('tint',!!S.phone);const bl=S.browsers||[];$('bseg').classList.toggle('hide',bl.length<2);
+ if(G.patch($('bseg'),bl.map(x=>'<button type=button class="'+(x.id===S.browser?'on':'')+'" data-b="'+esc(x.id)+'">'+esc(x.label)+'</button>').join('')))G.seg($('bseg'));
+ G.patch($('tabs'),(S.tabs||[]).map(t=>'<button type=button class="g-chip'+(t.id===S.target?' on':'')+'" data-k="'+esc(t.id)+'" data-tab="'+esc(t.id)+'">'+esc(t.host||t.title)+'</button>').join(''));
+ if(live)frameLoop()}
+G.live({interval:4000,onData(d,st){if(st){S=st;render()}},done:(d,st)=>!!st&&st.phase!=='live',floor:()=>!!S&&S.phase==='live'});
+</script></body></html>

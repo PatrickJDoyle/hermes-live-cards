@@ -1,0 +1,42 @@
+# cardhub
+
+One aiohttp service (`hub.py`) behind every live card, plus the core card apps. `install.sh` copies this folder to
+`<HERMES_HOME>/cardhub` and runs it as the `hermes-cardhub` systemd service on `127.0.0.1:<port>`, published on your
+tailnet with `tailscale serve`.
+
+- How the agent uses it: [`../skill/SKILL.md`](../skill/SKILL.md)
+- API and internals: [`../skill/references/framework.md`](../skill/references/framework.md)
+- Writing a card app: [`../skill/references/building-apps.md`](../skill/references/building-apps.md)
+- Design and security model: [`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md)
+
+## Files
+| | |
+|---|---|
+| `hub.py` | the service: card store, auth gate, `/v1/runs` bridge, settings, push policy, app loader |
+| `apps/` | core apps: `today`, `inbox`, `routines`, `library`, `draft`, `vault`, `takeover` (off by default) |
+| `templates/` | one HTML card per app, `job.html`, and the shared layer `_glass.css` / `_glass.js` (header, settings face, governor) |
+| `card.py` | drive cards from a shell or script: `open`, `new`, `emit`, `wait`, `run`, `draft`, `vault`, `takeover` |
+| `vault_io.py` | runs under the Hermes agent's Python; the only code that touches the vault |
+| `config.json` | written by `install.sh` (0600). Template: `config.example.json` |
+
+## config.json
+| key | default | meaning |
+|---|---|---|
+| `admin_key` | generated | for local scripts and the plugin (`X-Admin-Key`). Never in a card; refused through the tailnet proxy |
+| `card_secret` | generated | HMAC secret behind each card's own token |
+| `base` | `https://<machine>.<tailnet>.ts.net:<ts_port>` | what cards fetch; set by the installer |
+| `port`, `bind` | `8663`, `127.0.0.1` | local listener. Keep `bind` on loopback |
+| `hermes_home`, `hermes_bin`, `hermes_python`, `hermes_agent_dir` | detected | where Hermes lives |
+| `api_url`, `api_key` | `http://127.0.0.1:8642`, from `API_SERVER_KEY` | Hermes API server: background-run job cards, Routines over HTTP |
+| `owner_name`, `timezone`, `location` | | used in prompts, Today's clock and weather |
+| `library_dirs` | `[["~/.hermes/cache/scratch","Scratch"]]` | folders the Library card lists |
+| `protected_jobs` | `[]` | name fragments of cron jobs that are read-only on the Routines card |
+| `apps` | `{"takeover": false}` | switch apps on or off. Takeover can only be enabled here |
+| `app_dirs` | `[]` | extra folders with `apps/*.py` + `templates/*.html` |
+| `push` | `true` | `false` silences every push |
+| `post_cards` | `true` | let the plugin post cards with `ctx.post_card`; `false` always uses phone pushes |
+| `today.calendar_command`, `draft.send_command` | `""` | optional commands (see the app docstrings) |
+| `takeover.browsers` | `{}` | explicit CDP endpoints; normally found automatically |
+
+Change config, then restart the service. Per-card options (density, push rules, refresh, app options) are not here:
+they are set from each card's cog and stored in `data/settings.json`.

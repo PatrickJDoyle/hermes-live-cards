@@ -1,0 +1,11 @@
+#!/usr/bin/python3
+"""Stub `hermes` CLI for the clean-machine test: logs every call; `send -t push` reports success."""
+import os, sys
+home = os.environ.get("HERMES_HOME", os.path.expanduser("~/.hermes"))
+try:
+    with open(os.path.join(home, "stub-hermes.log"), "a") as f:
+        f.write(" ".join(sys.argv[1:])[:200].replace("\n", " ") + "\n")
+except OSError:
+    pass
+if sys.argv[1:2] == ["send"]:
+    print("Sent to push")

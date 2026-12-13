@@ -1,0 +1,82 @@
+<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<!--GLASS-->
+<style>
+.wrap{max-width:460px}
+.top{display:flex;align-items:center;gap:10px}
+.top .g-sub{flex:1}
+.allow{display:flex;align-items:center;gap:8px;padding:10px 12px;margin:10px 0 2px;border-radius:var(--r-md);background:color-mix(in srgb,var(--green) 12%,transparent)}
+.allow span{flex:1;font-size:12.5px;min-width:0}
+.stage{position:relative;margin-top:12px;touch-action:pan-y}
+.pane{padding:var(--g-pad)}
+.chip-row{display:flex;align-items:center;gap:7px;margin-bottom:9px;min-width:0}
+.appchip{display:inline-flex;align-items:center;font-size:11px;font-weight:700;padding:4px 10px;border-radius:999px;color:#fff;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.risk{font-size:10.5px;font-weight:700;padding:3px 8px;border-radius:999px;margin-left:auto;flex:0 0 auto}
+.risk.low{background:color-mix(in srgb,var(--green) 18%,transparent);color:#1f9a47}
+.risk.high{background:color-mix(in srgb,var(--orange) 18%,transparent);color:#c77700}
+.ititle{font-size:16.5px;font-weight:750;line-height:1.3;margin-bottom:4px;overflow-wrap:anywhere}
+.iwhy{font-size:13px;color:var(--mu);line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow-y:auto}
+.acts{display:flex;gap:7px;flex-wrap:wrap;margin-top:14px}
+.nav{display:flex;align-items:center;justify-content:space-between;margin-top:12px}
+.nav button{width:38px;height:38px;border-radius:50%;padding:0}
+.dots{display:flex;gap:5px;flex-wrap:wrap;justify-content:center;min-width:0}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--g-tint)}
+.dot.on{background:var(--blue)}
+.empty{display:flex;flex-direction:column;align-items:center;gap:10px;padding:30px 10px;text-align:center}
+.empty svg{width:40px;height:40px}
+.empty svg circle{fill:none;stroke:var(--green);stroke-width:2.3}
+.empty svg path{fill:none;stroke:var(--green);stroke-width:2.8;stroke-linecap:round;stroke-linejoin:round}
+.empty b{font-size:15px}.empty span{font-size:12.5px;color:var(--mu)}
+.err{color:var(--red);font-size:12px;margin-top:10px}
+.hide{display:none!important}
+</style></head><body><div class="wrap g-stage"><div class="glass g-card g-in">
+<div class=top><div class=g-sub id=cnt>Loading…</div></div>
+<div class="allow hide" id=allowBar><span id=allowTxt></span><button type=button class="g-btn sm green" data-a=allow-all>Allow all</button></div>
+<div class="stage" id=stage></div>
+<div class="nav hide" id=navRow>
+ <button type=button class="g-btn ghost" data-nav="-1" aria-label="Previous">‹</button>
+ <div class=dots id=dots></div>
+ <button type=button class="g-btn ghost" data-nav="1" aria-label="Next">›</button>
+</div>
+<div class=err id=err></div>
+</div></div>
+<!--GLASSJS-->
+<script>
+const {esc,$}=G;let S=null,idx=0,busy=false,touchX=null;
+const APPCOL={run:'#32ade6',vault:'#8e8e93',draft:'#5e5ce6',takeover:'#ff9f0a',hermes:'#bf5af2'};
+const items=()=>{const L=(S&&S.items||[]).slice();if(G.set.order==='oldest')L.reverse();return L};
+const lowAct=it=>(it.actions||[]).find(a=>a.low_risk);
+// each item carries the scoped token of the card that owns it: the tap goes to that card's own action handler
+const press=(it,a)=>G.post(a.action,a.payload||{},{cid:it.owner_cid,tok:it.tok,quiet:true});
+async function doAction(it,a){if(busy)return;busy=true;$('err').textContent='';
+ try{await press(it,a)}catch(e){$('err').textContent=e.message}
+ busy=false;G.refresh(true)}
+async function allowAll(){if(busy||!S)return;busy=true;$('err').textContent='';const failed=[];
+ for(const it of items()){const a=lowAct(it);if(!a)continue;try{await press(it,a)}catch(e){failed.push(it.title)}}
+ busy=false;if(failed.length)$('err').textContent="Couldn't allow: "+failed.join(', ');G.refresh(true)}
+function clamp(){const L=items().length;if(!L){idx=0;return}if(idx<0)idx=L-1;if(idx>=L)idx=0}
+function nav(d){idx+=d;clamp();render()}
+G.on('click','[data-nav]',el=>nav(+el.dataset.nav));
+G.on('click','[data-a=allow-all]',allowAll);
+G.on('click','[data-i]',el=>{const it=items()[idx];if(!it)return;const a=(it.actions||[])[+el.dataset.i];if(a)doAction(it,a)});
+$('stage').addEventListener('pointerdown',e=>{touchX=e.clientX});
+$('stage').addEventListener('pointerup',e=>{if(touchX==null)return;const dx=e.clientX-touchX;touchX=null;if(Math.abs(dx)>40)nav(dx<0?1:-1)});
+function itemHtml(it){const col=/^#[0-9a-f]{6}$/i.test(it.color||'')?it.color:(APPCOL[it.app]||'#8e8e93'),low=!!lowAct(it),acts=it.actions||[];
+ return '<div class="g-pane" data-k="'+esc(it.id)+'"><div class=pane>'+
+  '<div class=chip-row><span class=appchip style="background:'+col+'">'+esc(it.app_label)+'</span>'+
+  (G.set.show_risk===false||!acts.length?'':'<span class="risk '+(low?'low':'high')+'">'+(low?'Low risk':'Outside-world')+'</span>')+'</div>'+
+  '<div class=ititle>'+esc(it.title)+'</div><div class=iwhy>'+esc(it.why)+'</div>'+
+  (acts.length?'<div class=acts>'+acts.map((a,i)=>'<button type=button class="g-btn sm '+esc(a.style||'')+'" data-i="'+i+'">'+esc(a.label)+'</button>').join('')+'</div>'
+   :'<div class=iwhy style="margin-top:10px">Answer it in that chat.</div>')+'</div></div>'}
+function render(){if(!S)return;const L=items();
+ $('cnt').textContent=L.length?L.length+' thing'+(L.length===1?'':'s')+' waiting on you':'All caught up';
+ const lowCount=L.filter(lowAct).length,bar=G.set.allow_all===true&&lowCount>0;
+ $('allowBar').classList.toggle('hide',!bar);
+ $('allowTxt').textContent=lowCount+' low-risk item'+(lowCount===1?'':'s')+' can be allowed together';
+ if(!L.length){G.patch($('stage'),'<div class=empty><svg viewBox="0 0 36 36"><circle cx=18 cy=18 r=15.5 /><path d="M11 18.5l4.5 4.5L25 13.5"/></svg><b>Nothing needs you</b><span>Every card is caught up.</span></div>');
+  $('navRow').classList.add('hide');return}
+ clamp();G.patch($('stage'),itemHtml(L[idx]));
+ $('navRow').classList.toggle('hide',L.length<2);
+ G.patch($('dots'),L.slice(0,24).map((_,i)=>'<span class="dot'+(i===idx?' on':'')+'"></span>').join(''))}
+G.onSettings(render);
+G.live({interval:2000,onData(d,st){if(st){S=st;render()}}});
+</script></body></html>

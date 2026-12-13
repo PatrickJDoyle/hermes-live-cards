@@ -1,0 +1,77 @@
+<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<!--GLASS-->
+<style>
+.wrap{max-width:580px}
+.top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.top .g-sub{flex:1;min-width:110px}
+.g-seg{margin:10px 0}
+.job{overflow:hidden}
+.row{display:flex;gap:10px;align-items:center;padding:var(--g-rowpad) 6px;cursor:pointer;min-height:44px}
+.ic{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;flex:0 0 auto;
+ background:linear-gradient(145deg,#5be37d,#28b04b);box-shadow:inset 0 1px 0 rgba(255,255,255,.4);transition:background .4s var(--ease)}
+html[data-density=compact] .ic{width:30px;height:30px;border-radius:9px}
+.ic.fail{background:linear-gradient(145deg,#ff6a5f,#d93a30)}
+.ic.paused{background:linear-gradient(145deg,#a1a1aa,#7c7c86)}
+.ic.protected{background:linear-gradient(145deg,#c0a4ff,#8a5cf0)}
+.ic svg{width:17px;height:17px;stroke:#fff;fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.mid{flex:1;min-width:0}
+.nm{font-size:14px;font-weight:650;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sch{font-size:11.5px;color:var(--mu);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.dots{display:flex;gap:4px;margin-top:5px}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--g-tint)}
+.dot.ok{background:var(--green)}.dot.fail{background:var(--red)}
+.rt{text-align:right;flex:0 0 auto;display:flex;flex-direction:column;align-items:flex-end;gap:3px}
+.nx{font-size:11px;color:var(--mu);font-variant-numeric:tabular-nums}
+.det{padding:0 6px 14px 46px;font-size:13px;line-height:1.45}
+.err{color:var(--red);font-size:12.5px;font-weight:600;margin-top:2px;overflow-wrap:anywhere}
+.hint{display:flex;gap:7px;align-items:flex-start;font-size:12px;color:var(--mu);margin-top:6px;padding:9px 10px}
+.hint svg{width:14px;height:14px;flex:0 0 auto;margin-top:1px;stroke:var(--orange);fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px}
+.roonly{font-size:11.5px;color:var(--mu);margin-top:6px;font-style:italic}
+.msg{color:var(--mu);font-size:12px;margin-top:6px}
+.empty{font-size:13px;color:var(--mu);padding:18px 4px;text-align:center}
+</style></head><body><div class="wrap g-stage"><div class="glass g-card g-in">
+<div class=top><div class="g-sub" id=sub>Loading…</div><span class="g-chip" id=sumchip>…</span></div>
+<div class="g-seg" id=tabs></div>
+<div class="g-list" id=list></div>
+<div class=msg id=msg></div>
+</div></div>
+<!--GLASSJS-->
+<script>
+const {esc,$}=G;let S=null,tab=null,open=new Set(),busy=false;
+const TABS=[['all','All',j=>true],['failing','Failing',j=>!j.ok&&!j.protected],['paused','Paused',j=>j.paused]];
+const SVG={protected:'<path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z"/>',paused:'<rect x=6 y=4 width=4 height=16 rx=1 /><rect x=14 y=4 width=4 height=16 rx=1 />',
+ fail:'<path d="M12 9v4"/><path d="M12 17h.01"/><circle cx=12 cy=12 r=9 />',ok:'<path d="M5 13l4 4L19 7"/>'};
+const cls=j=>j.protected?'protected':j.paused?'paused':j.ok?'ok':'fail';
+async function go(a,id){if(busy)return;busy=true;$('msg').textContent='';try{const t=await G.post(a,{id:id});$('msg').textContent=t&&t.length<160?t:''}catch(e){$('msg').textContent=e.message}busy=false}
+G.on('click','[data-toggle]',el=>{const id=el.dataset.toggle;open.has(id)?open.delete(id):open.add(id);render()});
+G.on('click','[data-job]',el=>go(el.dataset.act,el.dataset.job));
+G.on('click','#tabs button',el=>{tab=el.dataset.k;render()});
+function dots(list){const n=+G.set.history_dots||6;list=(list||[]).slice(-n);if(!list.length)return '<span style="font-size:10.5px;color:var(--mu)">no run history yet</span>';
+ return '<div class=dots>'+list.map(d=>'<span class="dot '+(d.ok?'ok':'fail')+'"></span>').join('')+'</div>'}
+function detail(j){const id=esc(j.id);let h='<div class=det>';
+ if(!j.ok&&j.last_error)h+='<div class=err>'+esc(j.last_error)+'</div>';
+ if(j.fix_hint)h+='<div class="hint g-inset"><svg viewBox="0 0 24 24">'+SVG.fail+'</svg><span>'+esc(j.fix_hint)+'</span></div>';
+ if(j.last_run)h+='<div class=roonly style="font-style:normal">Last run '+esc(j.last_run)+'</div>';
+ if(j.protected)h+='<div class=roonly>Protected job: read-only here.</div>';
+ else h+='<div class=acts><button type=button class="g-btn sm tint" data-act=run data-job="'+id+'">Run now</button>'+
+  (j.paused?'<button type=button class="g-btn sm green" data-act=resume data-job="'+id+'">Resume</button>':'<button type=button class="g-btn sm ghost" data-act=pause data-job="'+id+'">Pause</button>')+'</div>';
+ return h+'</div>'}
+function rowHtml(j){const c=cls(j),id=esc(j.id);
+ return '<div class="job g-pane g-row" data-k="'+id+'"><div class=row data-toggle="'+id+'"><div class="ic '+c+'"><svg viewBox="0 0 24 24">'+SVG[c]+'</svg></div>'+
+ '<div class=mid><div class=nm>'+esc(j.name)+'</div><div class=sch>'+esc(j.schedule)+'</div>'+dots(j.dots)+'</div>'+
+ '<div class=rt><span class="g-pill" style="background:'+({protected:'#8a5cf0',paused:'#8e8e93',ok:'#30d158',fail:'#ff453a'}[c])+'">'+({protected:'Protected',paused:'Paused',ok:'OK',fail:'Failed'}[c])+'</span>'+
+ '<span class=nx>'+(j.paused?'':esc(j.next_run||''))+'</span></div></div>'+
+ '<div class="g-collapse'+(open.has(j.id)?' open':'')+'"><div>'+detail(j)+'</div></div></div>'}
+function render(){if(!S)return;if(!tab)tab=G.set.default_tab||'all';
+ const J=(S.jobs||[]).filter(j=>G.set.show_protected!==false||!j.protected);
+ $('sub').textContent=S.total+' scheduled job'+(S.total===1?'':'s')+(S.source?' · via '+S.source:'');
+ $('sumchip').textContent=S.failing?S.failing+' failing':'all ok';$('sumchip').style.color=S.failing?'var(--red)':'';
+ G.patch($('tabs'),TABS.map(([k,l,f])=>'<button type=button data-k="'+k+'" class="'+(tab===k?'on':'')+'">'+l+' <small>'+J.filter(f).length+'</small></button>').join(''));G.seg($('tabs'));
+ const L=J.filter(TABS.find(x=>x[0]===tab)[2]),by=G.set.sort||'status';
+ L.sort((a,b)=>by==='name'?(a.name||'').localeCompare(b.name||''):by==='next'?((a.next_ts||9e15)-(b.next_ts||9e15)):
+  ((a.protected-b.protected)||((a.ok?1:0)-(b.ok?1:0))||(a.name||'').localeCompare(b.name||'')));
+ G.patch($('list'),L.length?L.map(rowHtml).join(''):'<div class=empty>'+(S.total?'Nothing in this view.':'No scheduled jobs yet. Ask Hermes to set one up.')+'</div>')}
+G.onSettings(()=>{render()});
+G.live({interval:2500,onData(d,st){if(st){S=st;render()}}});
+</script></body></html>

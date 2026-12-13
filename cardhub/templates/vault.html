@@ -1,0 +1,101 @@
+<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<!--GLASS-->
+<style>
+.wrap{max-width:520px}
+.top{display:flex;gap:10px;align-items:center}
+.top>div{min-width:0;flex:1}
+.site{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+form{margin-top:12px;display:flex;flex-direction:column;gap:12px}
+.f{display:flex;flex-direction:column;gap:6px}
+.grp{display:flex;flex-direction:column;gap:12px}
+.pw{position:relative}.pw input{padding-right:74px}
+.eye{position:absolute;right:6px;top:50%;transform:translateY(-50%)}
+.eye:active{transform:translateY(-50%) scale(.95)}
+.row{display:flex;gap:8px}.row>.f{flex:1;min-width:0}
+.match{font-size:12px;font-weight:600;height:0;opacity:0;transition:height .3s var(--ease),opacity .3s;display:flex;align-items:center;gap:6px;overflow:hidden}
+.match.show{height:16px;opacity:1}
+.err{font-size:13px;color:var(--red);font-weight:550;max-height:0;opacity:0;transition:max-height .35s var(--ease),opacity .3s;overflow:hidden}
+.err.show{max-height:80px;opacity:1}
+.lock{display:flex;gap:10px;align-items:flex-start;font-size:12px;color:var(--mu);line-height:1.45;padding:11px 12px;margin-top:2px}
+.lock svg{width:16px;height:16px;flex:0 0 auto;margin-top:1px;stroke:var(--green);fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.lock b{color:var(--fg);font-weight:650}
+.done{margin-top:12px;padding:16px;display:flex;gap:12px;align-items:center}
+.done>div{min-width:0}
+.done .t{font-size:15px;font-weight:700}.done .s{font-size:12.5px;color:var(--mu);margin-top:2px;overflow-wrap:anywhere}
+.check{width:34px;height:34px;flex:0 0 auto}
+.check circle{fill:none;stroke:var(--green);stroke-width:2.5}
+.check path{fill:none;stroke:var(--green);stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+.shake{animation:shake .42s var(--ease)}
+@keyframes shake{20%{transform:translateX(-7px)}40%{transform:translateX(6px)}60%{transform:translateX(-4px)}80%{transform:translateX(2px)}}
+.spin{width:16px;height:16px;border-radius:50%;border:2px solid rgba(255,255,255,.45);border-top-color:#fff;animation:rot .7s linear infinite;display:inline-block}
+@keyframes rot{to{transform:rotate(360deg)}}
+.hide{display:none!important}
+</style></head><body><div class="wrap g-stage"><div class="glass g-card g-in">
+<div class=top><div><h1 class=g-h1 id=h>Save to vault</h1><div class="g-sub site" id=site></div></div><span class="g-chip g-num" id=ttl></span></div>
+<form id=f autocomplete=on>
+ <div id=fLogin class="f hide"><span class=g-label>Email or username</span>
+  <input id=identifier class=g-input name=username autocomplete=username autocapitalize=off autocorrect=off spellcheck=false inputmode=email></div>
+ <div id=fPw class="grp hide">
+  <div class="f"><span class=g-label id=pwl>Password</span>
+   <div class=pw><input id=p1 class=g-input type=password autocomplete=current-password autocapitalize=off autocorrect=off spellcheck=false>
+   <button type=button class="g-btn sm eye" data-a=eye id=eyeb>Show</button></div></div>
+  <div class="f"><span class=g-label>Again, to be sure</span>
+   <div class=pw><input id=p2 class=g-input type=password autocomplete=off autocapitalize=off autocorrect=off spellcheck=false></div></div>
+  <div class=match id=match></div>
+ </div>
+ <div id=fCard class="grp hide">
+  <div class="f"><span class=g-label>Nickname</span><input id=nick class=g-input maxlength=40 placeholder="e.g. Travel card"></div>
+  <div class="f"><span class=g-label>Name on card</span><input id=name class=g-input autocomplete=cc-name></div>
+  <div class="f"><span class=g-label>Card number</span><input id=num class=g-input inputmode=numeric autocomplete=cc-number type=password></div>
+  <div class="row"><div class=f><span class=g-label>Month</span><input id=mm class=g-input inputmode=numeric placeholder=MM maxlength=2></div>
+   <div class=f><span class=g-label>Year</span><input id=yy class=g-input inputmode=numeric placeholder=YYYY maxlength=4></div>
+   <div class=f><span class=g-label>CVC</span><input id=cvc class=g-input inputmode=numeric type=password maxlength=4 autocomplete=cc-csc></div></div>
+  <div class="f"><span class=g-label>Billing postcode (optional)</span><input id=pc class=g-input maxlength=10></div>
+ </div>
+ <div class=err id=err></div>
+ <button type=submit class="g-btn tint block" id=go style="padding:14px;font-size:16px">Save to vault</button>
+ <div class="lock g-inset"><svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg>
+  <span>Goes straight from this card to the vault over your <b>private Tailscale link</b>. It never enters the chat, the logs or Hermes's view. Hermes only sees the handle<span id=seeid> and the username</span>. Single use.</span></div>
+ <button type=button class="g-btn ghost sm" data-a=cancel style="align-self:center">Cancel</button>
+</form>
+<div class="done g-inset hide" id=done></div>
+</div></div>
+<!--GLASSJS-->
+<script>
+const {esc,$}=G,C=G.card,T=C.vtok||'';let S=null,busy=false,last='';
+const IDS=['identifier','p1','p2','num','cvc','name','mm','yy','pc','nick'];
+function chk(){const a=$('p1').value,b=$('p2').value,m=$('match');if(!b){m.classList.remove('show');return}
+ const ok=a===b;m.classList.add('show');m.textContent=ok?'● Match':'● Not the same yet';m.style.color=ok?'var(--green)':'var(--orange)'}
+G.on('input','#p1,#p2',chk);
+G.on('click','[data-a=eye]',()=>{const t=$('p1').type==='password'?'text':'password';$('p1').type=$('p2').type=t;$('eyeb').textContent=t==='text'?'Hide':'Show'});
+G.on('click','[data-a=cancel]',async()=>{try{await G.post('cancel',{},{quiet:true})}catch(e){}G.refresh(true)});
+function err(m){const e=$('err');e.textContent=m||'';e.classList.toggle('show',!!m);if(m){const c=document.querySelector('.g-front .g-card');c.classList.remove('shake');void c.offsetWidth;c.classList.add('shake')}}
+function setup(){const k=S.kind,host=(S.origin||'').replace(/^https?:\/\//,'').replace(/\/.*$/,'');
+ $('h').textContent=k==='payment'?'Save a card':(S.label&&S.label!==S.origin?S.label:host);
+ $('site').textContent=k==='payment'?'Payment card → vault':(k==='secret'?'Token':'Login')+' · '+host;
+ $('fLogin').classList.toggle('hide',k!=='login');$('fPw').classList.toggle('hide',k==='payment');$('fCard').classList.toggle('hide',k!=='payment');
+ $('seeid').classList.toggle('hide',k!=='login');if(k==='secret'){$('pwl').textContent='Token / API key';$('p1').autocomplete='off'}}
+G.on('submit','#f',async(el,e)=>{e.preventDefault();if(busy||!S)return;err('');const k=S.kind;let body;
+ if(k==='payment')body={nick:$('nick').value,name:$('name').value,num:$('num').value,mm:$('mm').value,yy:$('yy').value,cvc:$('cvc').value,pc:$('pc').value};
+ else{if(k==='login'&&!$('identifier').value.trim()){err('Enter the email or username.');return}
+  if(!$('p1').value){err('Enter the '+(k==='secret'?'token':'password')+'.');return}
+  if($('p1').value!==$('p2').value){err("The two entries don't match.");return}
+  body={identifier:k==='login'?$('identifier').value:'',password:$('p1').value,password2:$('p2').value}}
+ busy=true;$('go').disabled=true;$('go').innerHTML='<i class=spin></i> Saving…';
+ try{const r=await fetch(C.base+'/x/vault/submit/'+C.id,{method:'POST',headers:{'Content-Type':'application/json','X-Card-Token':C.tok,'X-Card-Id':C.id,'X-Vault-Token':T},body:JSON.stringify(body)});
+  const d=await r.json();body=null;
+  if(d.ok){IDS.forEach(i=>$(i).value='');G.refresh(true)}else err(d.error||'Not saved.')}
+ catch(x){err("Couldn't reach the vault service. Is Tailscale on? Nothing was saved.")}
+ busy=false;$('go').disabled=false;$('go').textContent='Save to vault'});
+function ttl(){if(!S)return;const live=S.phase==='waiting'&&!!T,left=Math.max(0,Math.round((S.expires||0)-Date.now()/1000));
+ $('ttl').textContent=live?Math.floor(left/60)+':'+String(left%60).padStart(2,'0'):'';$('ttl').classList.toggle('hide',!live);
+ if(live&&left===0)G.refresh(true)}
+function render(){if(!S)return;setup();const ph=S.phase,live=ph==='waiting'&&!!T;
+ $('f').classList.toggle('hide',!live);$('done').classList.toggle('hide',live);
+ const key=ph+(S.handle||'');if(!live&&key!==last){last=key;
+  $('done').innerHTML=ph==='saved'?'<svg class=check viewBox="0 0 36 36"><circle cx=18 cy=18 r=15.5 /><path d="M11 18.5l4.5 4.5L25 13.5"/></svg><div><div class=t>Saved to vault</div><div class=s>'+esc(S.saved_label||S.label)+(S.identifier?' · '+esc(S.identifier):'')+'<br>Hermes can use it now. This form is closed.</div></div>'
+   :'<div><div class=t>'+({expired:'Form expired',cancelled:'Cancelled',waiting:'Form closed'}[ph]||'Form closed')+'</div><div class=s>Nothing was saved.'+(ph==='cancelled'?'':' Ask Hermes for a fresh one.')+'</div></div>'}
+ ttl()}
+G.every(1000,ttl);
+G.live({interval:2500,onData(d,st){if(st){S=st;render()}},done:(d,st)=>!!st&&st.phase!=='waiting',floor:(d)=>!!S&&S.phase==='waiting'});
+</script></body></html>

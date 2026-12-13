@@ -1,0 +1,22 @@
+<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<!--GLASS-->
+<style>
+.wrap{max-width:420px}
+.big{font:750 34px/1 ui-rounded,system-ui;margin:10px 0}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.tips{font-size:12.5px;color:var(--mu);margin-top:12px;line-height:1.45}
+.err{color:var(--red);font-size:12px;margin-top:6px}
+</style></head><body><div class="wrap g-stage"><div class="glass g-card g-in">
+<h1 class=g-h1 id=hi>Hello</h1>
+<div data-sec=counter><div class="big g-num" id=n>0</div>
+ <div class=row><button type=button class="g-btn tint" data-a=bump>Count</button><button type=button class="g-btn" data-a=ask>Ask for a wave</button></div></div>
+<div class=tips data-sec=tips>The header, the live dot, “updated … ago” and the settings cog come from the shared layer.
+ This template only renders its own content and binds buttons with <b>data-*</b> attributes.</div>
+<div class=err id=err></div>
+</div></div>
+<!--GLASSJS-->
+<script>
+const {esc,$}=G;
+G.on('click','[data-a]',async el=>{$('err').textContent='';try{await G.post(el.dataset.a,{})}catch(e){$('err').textContent=e.message}});
+G.live({interval:2000,onData(d,st){if(!st)return;$('hi').textContent=st.greeting;G.count($('n'),st.count)}});
+</script></body></html>

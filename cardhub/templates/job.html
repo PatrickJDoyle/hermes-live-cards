@@ -1,0 +1,97 @@
+<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<!--GLASS-->
+<style>
+.wrap{max-width:480px}
+.top{display:flex;align-items:center;gap:9px}
+.sub{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tm{font-variant-numeric:tabular-nums;color:var(--mu);font-size:13px}
+.pl{font-size:12px;color:var(--mu);margin:4px 0 8px}
+#prog{margin-top:10px}
+.steps{display:flex;flex-direction:column;gap:5px;max-height:300px;overflow-y:auto;margin-top:10px}
+.sp{display:flex;gap:8px;align-items:flex-start;font-size:13px;line-height:1.35;color:var(--mu);flex:0 0 auto}
+.sp .d{width:8px;height:8px;border-radius:50%;margin-top:5px;flex:0 0 auto;background:var(--green)}
+.sp.run{color:var(--fg)}.sp.run .d{background:var(--blue);animation:pu 1.2s infinite}.sp.fail .d{background:var(--red)}
+.sp.sys{font-size:11.5px}.sp.sys .d{background:transparent;border:1px solid var(--mu)}
+.sp.me{color:var(--fg)}.sp.me .d{background:var(--green);border-radius:2px}
+.sp span{min-width:0;overflow-wrap:anywhere}
+@keyframes pu{0%{box-shadow:0 0 0 0 rgba(10,132,255,.6)}70%{box-shadow:0 0 0 6px rgba(10,132,255,0)}100%{box-shadow:0 0 0 0 rgba(10,132,255,0)}}
+.box{border-radius:var(--r-md);padding:11px;margin-top:10px}
+.need{background:color-mix(in srgb,var(--orange) 12%,transparent)}
+.need .h{font-size:11px;font-weight:800;color:var(--orange);letter-spacing:.05em;text-transform:uppercase;margin-bottom:5px}
+.need .q{font-size:14px;margin-bottom:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.need code{display:block;font:12px ui-monospace,monospace;background:var(--g-tint);padding:7px 9px;border-radius:9px;margin-bottom:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.opts{display:flex;gap:6px;flex-wrap:wrap}
+.opt{border-radius:999px;padding:8px 13px;font-size:13.5px;cursor:pointer;background:var(--g-tint);color:var(--fg);border:0;font:inherit;min-height:36px}
+.row{display:flex;gap:8px;margin-top:10px}.row .g-btn{flex:1}
+.inp{display:flex;gap:6px;margin-top:10px}.inp input{flex:1;min-width:0}
+.res{margin-top:10px;padding-top:10px;border-top:1px solid var(--g-edge-lo)}
+.res .s{font-size:14px;line-height:1.5;white-space:pre-wrap;max-height:420px;overflow-y:auto;overflow-wrap:anywhere}
+.fd{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:13.5px;margin-top:8px}.fd b{color:var(--mu);font-weight:600}.fd span{min-width:0;overflow-wrap:anywhere}
+.err{color:var(--red);font-size:12px;margin-top:6px}.hide{display:none!important}
+.acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+.ft{font-size:10.5px;color:var(--mu);margin-top:8px}
+</style></head><body><div class="wrap g-stage"><div class="glass g-card g-in">
+<div class=top><span class="g-dot" id=dot style="background:#8e8e93"></span><span class="g-sub sub" id=sub>Loading…</span><span class=tm id=tm></span></div>
+<div id=prog class=hide><div class=g-bar><i id=pbar></i></div><div class=pl id=plabel></div></div>
+<div class=steps id=steps></div>
+<div id=need class="box need hide"></div>
+<div id=res class="res hide"></div>
+<div id=ctl class=hide>
+ <div class=inp id=steerbox><input class=g-input id=steer placeholder="Steer it… (sent mid-run)" enterkeyhint=send autocomplete=off><button type=button class="g-btn sm" data-a=steer>Tell</button></div>
+ <div class=acts id=acts></div>
+ <div class=row><button type=button class="g-btn block red" data-a=stop>Stop</button></div>
+</div>
+<div class=err id=err></div>
+<div class=ft id=f1></div>
+</div></div>
+<!--GLASSJS-->
+<script>
+const {esc,$}=G;let D=null,steps=[],calls={},lastNeed='',busy=false;
+const END=['done','completed','failed','cancelled','interrupted','expired'];
+const LBL={once:'Allow once',session:'Allow for this job',always:'Always allow',deny:'Deny',approve:'Approve',reject:'Reject'};
+const fmt=s=>{s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(s%60).padStart(2,'0')};
+async function go(a,b){if(busy)return;busy=true;$('err').textContent='';try{await G.post(a,b)}catch(e){$('err').textContent=e.message}busy=false}
+function steer(){const v=$('steer').value.trim();if(!v)return;$('steer').value='';go('steer',{text:v})}
+G.on('click','[data-a]',el=>{const a=el.dataset.a;
+ if(a==='steer')steer();
+ else if(a==='stop')go('stop');
+ else if(a==='approval'){const p=$('payload');go('approval',{choice:el.dataset.choice,payload:p?p.value:undefined})}
+ else if(a==='answer')go('answer',{text:el.dataset.text});
+ else if(a==='answer-send'){const v=$('ans')&&$('ans').value.trim();if(v)go('answer',{text:v})}
+ else if(a==='custom')go(el.dataset.id,{label:el.dataset.label})});
+G.on('keydown','#steer,#ans',(el,e)=>{if(e.key!=='Enter')return;e.preventDefault();if(el.id==='steer')steer();else{const v=el.value.trim();if(v)go('answer',{text:v})}});
+function addEv(e){if(e.kind==='step'){const s={text:e.text,state:'run',cls:''};steps.push(s);if(e.call)calls[e.call]=s}
+ else if(e.kind==='step_done'){const s=e.call&&calls[e.call]||[...steps].reverse().find(x=>x.state==='run');if(s)s.state=e.state||'ok'}
+ else if(['system','log','error'].includes(e.kind)){steps.push({text:e.text,state:e.kind==='error'?'fail':'',cls:'sys'})}
+ else if(['steer','answer','approve','reject','stop'].includes(e.kind)){steps.push({text:({steer:'You: ',answer:'You answered: '}[e.kind]||'')+e.text,state:'',cls:'me'})}}
+function render(){if(!D)return;const d=D,ph=d.phase,now=(d.now||Date.now()/1000)+(Date.now()-d._at)/1000,over=END.includes(ph);
+ $('sub').textContent=d.subtitle||({running:'Working in the background',approval:'Waiting for your OK',stopping:'Stopping…',done:'Finished',failed:'Failed',cancelled:'Stopped',interrupted:'Interrupted',expired:'Expired'}[ph]||ph||'');
+ const live=['running','stopping'].includes(ph),waiting=!!(d.approval||d.question)&&!over;
+ $('dot').className='g-dot'+(waiting||live?' live':'');$('dot').style.background=waiting?'var(--orange)':live?'var(--blue)':ph==='done'?'var(--green)':['failed','interrupted'].includes(ph)?'var(--red)':'#8e8e93';
+ const t0=d.started||d.created;$('tm').textContent=t0?fmt((d.ended||now)-t0):'';
+ if(d.progress&&d.progress.pct!=null&&live){$('prog').classList.remove('hide');$('pbar').style.width=Math.max(0,Math.min(100,+d.progress.pct||0))+'%';$('plabel').textContent=d.progress.label||''}else $('prog').classList.add('hide');
+ const vis=steps.filter(s=>G.set.show_system!==false||s.cls!=='sys'),show=vis.slice(-(+G.set.max_steps||14)),off=vis.length-show.length;
+ G.patch($('steps'),show.map((s,i)=>'<div class="sp '+(s.state||'')+' '+(s.cls||'')+'" data-k="'+(off+i)+'"><i class=d></i><span>'+esc(s.text||'…')+'</span></div>').join(''));
+ let need='';
+ if(d.approval&&!over){const a=d.approval,ch=a.choices||['approve','reject'];
+  need='<div class=h>Needs your OK</div><div class=q>'+esc(a.description||a.text||'Approve this step?')+'</div>'+(a.command&&a.command!==a.description?'<code>'+esc(a.command)+'</code>':'')+
+   (a.payload!=null?'<textarea class=g-input id=payload>'+esc(a.payload)+'</textarea>':'')+
+   '<div class=opts style="margin-top:8px">'+ch.map(c=>'<button type=button class="g-btn sm '+(/deny|reject/.test(c)?'red':'green')+'" data-a=approval data-choice="'+esc(c)+'">'+esc(LBL[c]||c)+'</button>').join('')+'</div>'}
+ else if(d.question&&!over){const q=d.question;need='<div class=h>Question</div><div class=q>'+esc(q.text)+'</div><div class=opts>'+(q.options||[]).map(o=>'<button type=button class=opt data-a=answer data-text="'+esc(o)+'">'+esc(o)+'</button>').join('')+
+   '</div><div class=inp><input class=g-input id=ans placeholder="Or type…" enterkeyhint=send autocomplete=off><button type=button class="g-btn sm" data-a=answer-send>Send</button></div>'}
+ const typing=document.activeElement&&['payload','ans'].includes(document.activeElement.id);
+ if(need!==lastNeed&&!typing){$('need').innerHTML=need;lastNeed=need}
+ $('need').classList.toggle('hide',!need);
+ const r=d.result;if(r&&(r.summary||r.fields)){let h='';if(r.fields)h+='<div class=fd>'+Object.entries(r.fields).map(([k,v])=>'<b>'+esc(k)+'</b><span>'+esc(v)+'</span>').join('')+'</div>';
+  if(r.summary)h='<div class=s>'+esc(r.summary)+'</div>'+h;G.patch($('res'),h);$('res').classList.remove('hide')}else $('res').classList.add('hide');
+ if(d.error&&over)$('err').textContent=d.error;
+ $('ctl').classList.toggle('hide',!live&&ph!=='approval');$('steerbox').classList.toggle('hide',!live);
+ G.patch($('acts'),(d.actions||[]).map(a=>'<button type=button class="g-btn sm '+esc(a.style||'')+'" data-a=custom data-id="'+esc(a.id)+'" data-label="'+esc(a.label)+'">'+esc(a.label)+'</button>').join(''));
+ const cnt=steps.filter(s=>s.cls==='').length;$('f1').textContent=cnt?cnt+' step'+(cnt===1?'':'s'):''}
+G.onSettings(render);
+G.every(1000,()=>{if(D&&['running','stopping'].includes(D.phase))render()});
+G.live({interval:1500,
+ onData(d){(d.events||[]).forEach(addEv);d._at=Date.now();D=d;render()},
+ done:d=>END.includes(d.phase),
+ floor:d=>['running','stopping','approval'].includes(d.phase)});
+</script></body></html>

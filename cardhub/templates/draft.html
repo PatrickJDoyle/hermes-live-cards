@@ -1,0 +1,96 @@
+<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<!--GLASS-->
+<style>
+.wrap{max-width:480px}
+.top{display:flex;gap:10px;align-items:center}
+.top .g-sub{flex:1;min-width:0}
+form{margin-top:12px;display:flex;flex-direction:column;gap:var(--g-gap)}
+.f{display:flex;flex-direction:column;gap:5px}
+textarea#body{min-height:140px;resize:vertical;line-height:1.4}
+textarea#body.tall{min-height:260px}
+.atts{display:flex;gap:6px;flex-wrap:wrap;margin-top:2px}
+.att{display:inline-flex;align-items:center;gap:5px}
+.att svg{width:11px;height:11px;stroke:var(--mu);fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.err{font-size:13px;color:var(--red);font-weight:550;max-height:0;opacity:0;transition:max-height .35s var(--ease),opacity .3s;overflow:hidden}
+.err.show{max-height:80px;opacity:1}
+.acts{display:flex;gap:8px;margin-top:4px}
+.acts .g-btn{flex:1}
+.done{margin-top:12px;padding:16px;display:flex;gap:12px;align-items:center}
+.done .t{font-size:15px;font-weight:700}.done .s{font-size:12.5px;color:var(--mu);margin-top:2px;overflow-wrap:anywhere}
+.done>div{min-width:0}
+.check{width:34px;height:34px;flex:0 0 auto}
+.check circle{fill:none;stroke:var(--green);stroke-width:2.5}
+.check path{fill:none;stroke:var(--green);stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+.check.x circle,.check.x path{stroke:var(--mu)}
+.shake{animation:shake .42s var(--ease)}
+@keyframes shake{20%{transform:translateX(-7px)}40%{transform:translateX(6px)}60%{transform:translateX(-4px)}80%{transform:translateX(2px)}}
+.spin{width:14px;height:14px;border-radius:50%;border:2px solid rgba(255,255,255,.45);border-top-color:#fff;animation:rot .7s linear infinite;display:inline-block}
+@keyframes rot{to{transform:rotate(360deg)}}
+.hide{display:none!important}
+.note{font-size:12px;color:var(--mu);margin-top:2px}
+</style></head><body><div class="wrap g-stage"><div class="glass g-card g-in">
+<div class=top><div class="g-sub" id=sub>Loading…</div><span class="g-chip" id=pill></span></div>
+<form id=f>
+ <div class="f"><span class=g-label>To</span><input id=to class=g-input autocomplete=off autocapitalize=off inputmode=email></div>
+ <div class="f" id=fcc><span class=g-label>Cc</span><input id=cc class=g-input autocomplete=off autocapitalize=off inputmode=email></div>
+ <div class="f"><span class=g-label>Subject</span><input id=subject class=g-input autocomplete=off></div>
+ <div class="f"><span class=g-label>Message</span><textarea id=body class=g-input></textarea></div>
+ <div class="atts hide" id=atts></div>
+ <div class=err id=err></div>
+ <div class=acts>
+  <button type=button class="g-btn sm ghost" id=bDiscard data-a=discard>Discard</button>
+  <button type=button class="g-btn tint" id=bSend data-a=send>Send</button>
+ </div>
+ <div class=note id=statenote></div>
+</form>
+<div class="done g-inset hide" id=done></div>
+</div></div>
+<!--GLASSJS-->
+<script>
+const {esc,$}=G;const F=['to','cc','subject','body'];
+let S=null,busy=false,dirty={},last='',saveT=null,armed=0;
+function err(m){const e=$('err');e.textContent=m||'';e.classList.toggle('show',!!m);if(m){const c=document.querySelector('.g-front .g-card');c.classList.remove('shake');void c.offsetWidth;c.classList.add('shake')}}
+const grab=()=>({to:$('to').value,cc:$('cc').value,subject:$('subject').value,body:$('body').value});
+// a field the user has touched is never overwritten by a poll until the server has that exact value
+F.forEach(i=>{$(i).addEventListener('input',()=>{dirty[i]=1;clearTimeout(saveT);saveT=setTimeout(save,900)})});
+async function save(){clearTimeout(saveT);if(busy||!Object.keys(dirty).length||!S||S.status!=='draft')return;const sent=grab();
+ try{await G.post('save',sent,{quiet:true});const now=grab();F.forEach(i=>{if(now[i]===sent[i])delete dirty[i]})}catch(e){}}
+function lock(on){busy=on;$('bDiscard').disabled=on;$('bSend').disabled=on}
+async function discard(){if(busy)return;lock(true);try{await G.post('discard',{})}catch(e){err(e.message)}lock(false)}
+async function send(){if(busy)return;err('');
+ if(!$('body').value.trim()){err('Nothing to send: the message is empty.');return}
+ if(!(S&&S.thread_id)&&!$('to').value.trim()){err('Add a To address first.');return}
+ if(G.set.confirm_send&&Date.now()-armed>4000){armed=Date.now();$('bSend').textContent='Tap again to send';setTimeout(()=>{if(!busy)$('bSend').textContent='Send'},4000);return}
+ clearTimeout(saveT);lock(true);$('bSend').innerHTML='<i class=spin></i> Sending…';
+ try{const t=await G.post('send',grab(),{quiet:true});dirty={};
+  if(t==='empty draft')err('Nothing to send.');
+  else if(t==='no recipient')err('Add a To address first.');
+  else if(t&&t.startsWith('error:'))err('Send failed: '+t.slice(7,220));
+  else if(t==='approved')G.toast('Approved. Hermes is sending it');
+  G.refresh(true)}
+ catch(e){err(/fetch|network/i.test(e.message)?"Couldn't reach the card service. Is Tailscale on? Not sent.":e.message)}
+ lock(false);armed=0;$('bSend').textContent='Send'}
+G.on('click','[data-a=send]',send);G.on('click','[data-a=discard]',discard);
+G.on('submit','#f',(el,e)=>e.preventDefault());
+const MARK='<svg class="check" viewBox="0 0 36 36"><circle cx=18 cy=18 r=15.5 /><path d="M11 18.5l4.5 4.5L25 13.5"/></svg>';
+const CROSS='<svg class="check x" viewBox="0 0 36 36"><circle cx=18 cy=18 r=15.5 /><path d="M12.5 12.5l11 11M23.5 12.5l-11 11"/></svg>';
+function render(){if(!S)return;const st=S.status,finished=st==='sent'||st==='discarded',shown=finished||st==='approved';
+ F.forEach(i=>{if(!dirty[i]&&document.activeElement!==$(i)&&$(i).value!==(S[i]||''))$(i).value=S[i]||''});
+ $('fcc').classList.toggle('hide',G.set.show_cc===false&&!S.cc&&!$('cc').value);
+ $('body').classList.toggle('tall',G.set.editor==='tall');
+ const a=S.attachments||[];$('atts').classList.toggle('hide',!a.length);
+ G.patch($('atts'),a.map(x=>'<span class="g-chip att"><svg viewBox="0 0 24 24"><path d="M21 11.5V7a4 4 0 0 0-8 0v10a3 3 0 0 0 6 0V9"/></svg>'+esc(x.name)+'</span>').join(''));
+ const PILL={draft:['Draft','var(--mu)'],sending:['Sending…','var(--blue)'],approved:['Approved ✓','var(--blue)'],sent:['Sent ✓','var(--green)'],discarded:['Discarded','var(--mu)']};
+ const p=PILL[st]||[st,'var(--mu)'];$('pill').textContent=p[0];$('pill').style.color=p[1];
+ $('sub').textContent=st==='draft'?(S.thread_id?'Reply draft. Nothing sent yet':'Draft. Nothing sent yet'):st==='approved'?'Hermes is sending it':'';
+ $('statenote').textContent=(st==='draft'&&S.note)?S.note:'';
+ F.forEach(i=>$(i).disabled=shown||st==='sending');
+ $('f').classList.toggle('hide',shown);$('done').classList.toggle('hide',!shown);
+ const key=st+String(S.message_id||'');if(shown&&key!==last){last=key;const who=esc(S.to||'the thread');
+  if(st==='approved')$('done').innerHTML=MARK+'<div><div class=t>Approved ✓</div><div class=s>Hermes is sending it to '+who+'.</div></div>';
+  else if(st==='sent'){const dry=(S.note||'').indexOf('DRY RUN')===0;
+   $('done').innerHTML=MARK+'<div><div class=t>'+(dry?'Sent ✓ (dry run)':'Sent ✓')+'</div><div class=s>'+who+(S.message_id?' · '+esc(S.message_id):'')+(dry?'<br>Nothing actually sent.':'')+'</div></div>'}
+  else $('done').innerHTML=CROSS+'<div><div class=t>Discarded</div><div class=s>Nothing was sent.</div></div>'}}
+G.onSettings(render);
+G.live({interval:1800,onData(d,st){if(st){S=st;render()}},done:(d,st)=>!!st&&(st.status==='sent'||st.status==='discarded')});
+</script></body></html>

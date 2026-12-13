@@ -1,0 +1,79 @@
+<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<!--GLASS-->
+<style>
+.wrap{max-width:560px}
+.searchrow{margin:0 0 10px}
+.chipsel{display:flex;gap:6px;margin:0 0 10px;flex-wrap:wrap}
+.cs{border:0;background:var(--g-tint);color:var(--mu);border-radius:999px;padding:6px 12px;font:inherit;font-size:11.5px;font-weight:650;cursor:pointer;min-height:28px}
+.cs.on{background:var(--blue);color:#fff}
+.list{display:flex;flex-direction:column;gap:var(--g-gap);max-height:600px;overflow-y:auto}
+.list>*{flex:0 0 auto}
+.row{display:flex;gap:11px;align-items:center;padding:var(--g-rowpad) 12px;cursor:pointer;min-height:44px}
+.ic{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;flex:0 0 auto;color:#fff;font-size:11px;font-weight:750}
+.mid{flex:1;min-width:0}
+.nm{font-size:13.5px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meta{font-size:11px;color:var(--mu);margin-top:2px;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.caret{width:9px;height:9px;flex:0 0 auto;transition:transform var(--t-med) var(--ease);opacity:.5}
+.caret.open{transform:rotate(90deg)}
+.item{overflow:hidden}
+.prev{padding:0 12px 14px}
+.prev img{max-width:100%;border-radius:var(--r-md);display:block}
+.prev object,.prev iframe{width:100%;height:340px;border:0;border-radius:var(--r-md);background:#fff;display:block}
+.prev pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12.5px;max-height:340px;overflow:auto;background:var(--g-tint);border-radius:var(--r-md);padding:10px;margin:0}
+.prev table{width:100%;border-collapse:collapse;font-size:11.5px;max-height:340px;display:block;overflow:auto}
+.prev td,.prev th{border:1px solid var(--g-edge-lo);padding:4px 7px;white-space:nowrap}
+.prev .err{color:var(--mu);font-size:12.5px;padding:8px 0}
+.acts2{display:flex;gap:7px;margin-top:9px}
+.empty{font-size:13px;color:var(--mu);padding:22px 4px;text-align:center}
+.more{align-self:center;margin-top:4px}
+</style></head><body><div class="wrap g-stage"><div class="glass g-card g-in">
+<div class="searchrow"><input class=g-input id=q type=search placeholder="Search files…" autocomplete=off autocapitalize=off></div>
+<div class=chipsel id=chips></div>
+<div class="list g-scroll" id=list></div>
+</div></div>
+<!--GLASSJS-->
+<script>
+const {esc,$}=G;let S=null,type=null,open=new Set(),cache={},loading={},shown=0,qT=null;
+const ICON={md:['MD','#5e5ce6'],pdf:['PDF','#ff453a'],csv:['CSV','#30d158'],xlsx:['XL','#1f9a47'],img:['IMG','#0a84ff'],html:['</>','#ff9f0a']};
+const LABEL={all:'All',md:'Markdown',pdf:'PDF',csv:'CSV',xlsx:'Excel',img:'Images',html:'HTML'};
+// previews are fetched once with this card's token, kept in `cache`, and re-attached after every re-render
+async function loadPreview(id){const it=S.items.find(x=>x.id===id);if(!it||cache[id]||loading[id])return;loading[id]=1;let h;
+ try{const r=await G.get('/x/library/file?id='+encodeURIComponent(id));
+  if(!r.ok)throw new Error(r.status===413?'Too big to preview here.':'Could not load the file.');
+  if(it.ext==='img'){h='<img alt="" src="'+URL.createObjectURL(await r.blob())+'">'}
+  else if(it.ext==='pdf'){const u=URL.createObjectURL(await r.blob());h='<object data="'+u+'" type="application/pdf"><div class=err>PDF preview is not available in this app. Use “Send to chat”.</div></object>'}
+  else{const d=await r.json();
+   if(d.error)h='<div class=err>'+esc(d.error)+'</div>';
+   else if(it.ext==='html')h='<iframe sandbox="" srcdoc="'+esc(d.text||'')+'"></iframe>';
+   else if(it.ext==='csv'||it.ext==='xlsx'){const rows=(d.rows||[]).slice(0,+G.set.preview_rows||60);
+    h=rows.length?'<table>'+rows.map((r,i)=>'<tr>'+r.map(c=>'<t'+(i?'d':'h')+'>'+esc(c)+'</t'+(i?'d':'h')+'>').join('')+'</tr>').join('')+'</table>':'<div class=err>Empty.</div>'}
+   else h='<pre>'+esc(d.text||'')+'</pre>'}
+ }catch(e){h='<div class=err>'+esc(e.message||'Could not load the file.')+'</div>';delete loading[id];attach(id,h);return}
+ cache[id]=h;delete loading[id];attach(id,h)}
+function attach(id,h){const box=$('pvc-'+id);if(box&&box._h!==h){box.innerHTML=h;box._h=h}}
+G.on('click','[data-toggle]',el=>{const id=el.dataset.toggle;if(open.has(id))open.delete(id);else open.add(id);render()});
+G.on('click','[data-send]',el=>{const it=S.items.find(x=>x.id===el.dataset.send);if(!it)return;
+ G.say('Send me the file "'+it.name+'" from the '+it.folder+' folder (library id '+it.id+')').then(ok=>G.toast(ok?'Asked Hermes for it':'Open this card in the Hermes app to do that'))});
+G.on('click','[data-type]',el=>{type=el.dataset.type;shown=0;render()});
+G.on('click','[data-a=more]',()=>{shown+=(+G.set.page_size||40);render()});
+G.on('input','#q',()=>{clearTimeout(qT);qT=setTimeout(()=>{shown=0;render()},220)});
+function rowHtml(it){const ic=ICON[it.ext]||['?','#8e8e93'],isOpen=open.has(it.id),id=esc(it.id);
+ return '<div class="item g-pane g-row" data-k="'+id+'"><div class=row data-toggle="'+id+'">'+
+ '<div class=ic style="background:'+ic[1]+'">'+esc(ic[0])+'</div>'+
+ '<div class=mid><div class=nm>'+esc(it.name)+'</div><div class=meta><span class="g-chip">'+esc(it.folder)+'</span><span>'+esc(it.date)+'</span><span>'+esc(it.size_h)+'</span></div></div>'+
+ '<svg class="caret'+(isOpen?' open':'')+'" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></div>'+
+ '<div class="g-collapse'+(isOpen?' open':'')+'"><div class=prev>'+(isOpen?'<div id="pvc-'+id+'"><div class="g-skel" style="height:60px"></div></div>':'')+
+ '<div class=acts2><button type=button class="g-btn sm tint" data-send="'+id+'">Send to chat</button></div></div></div></div>'}
+function render(){if(!S)return;if(!type)type=G.set.default_type||'all';
+ const counts={};S.items.forEach(it=>counts[it.ext]=(counts[it.ext]||0)+1);
+ G.patch($('chips'),Object.keys(LABEL).filter(t=>t==='all'||counts[t]||t===type).map(t=>'<button type=button class="cs'+(type===t?' on':'')+'" data-type="'+t+'">'+LABEL[t]+' '+(t==='all'?S.items.length:(counts[t]||0))+'</button>').join(''));
+ const q=($('q').value||'').toLowerCase().trim(),by=G.set.sort||'newest';
+ let L=S.items.filter(it=>type==='all'||it.ext===type).filter(it=>!q||it.name.toLowerCase().includes(q)||it.folder.toLowerCase().includes(q));
+ if(by==='name')L.sort((a,b)=>a.name.localeCompare(b.name));else if(by==='size')L.sort((a,b)=>b.size-a.size);
+ const page=+G.set.page_size||40;if(shown<page)shown=page;const V=L.slice(0,shown);
+ const changed=G.patch($('list'),V.length?V.map(rowHtml).join('')+(L.length>V.length?'<button type=button class="g-btn sm ghost more" data-a=more>Show more ('+(L.length-V.length)+')</button>':'')
+   :'<div class=empty>'+(S.items.length?'No files match.':'No files yet. Things Hermes makes for you show up here.')+'</div>');
+ if(changed)open.forEach(id=>{if(cache[id])attach(id,cache[id]);else if(V.some(it=>it.id===id))loadPreview(id)})}
+G.onSettings(render);
+G.live({interval:3000,onData(d,st){if(st){S=st;render()}}});
+</script></body></html>
