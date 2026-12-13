@@ -26,6 +26,9 @@ from aiohttp import web, ClientSession, ClientTimeout, WSMsgType
 import hub
 
 KINDS = ["takeover"]
+TIER = "core"
+TITLE = "Browser takeover"
+BLURB = "Drive your agent's browser from your phone to get past a captcha or 2FA."
 CID = "takeover"
 ICON = "🖥"
 CARD_HTTP = ("frame",)

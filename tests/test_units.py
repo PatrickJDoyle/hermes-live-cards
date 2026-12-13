@@ -181,6 +181,42 @@ class TestPlugin(unittest.TestCase):
         v = self.tool("card_vault", action="open", origin="https://example.com", label="Example")
         self.assertEqual(self.tool("card_vault", action="wait", id=v["id"], timeout=5)["status"], "WAITING")
         self.assertIn("API server", self.tool("card_run", prompt="x")["error"])
+        c = self.tool("card_call", action="new", to="+15550123", brief="Ask about opening hours.")
+        self.assertTrue(c["success"]); self.assertEqual(len(c["setup_needed"]), 4, "no voice accounts here: the card shows Set up")
+        self.assertEqual(self.tool("card_call", action="wait", id=c["id"], timeout=5)["status"], "SETUP_NEEDED")
+        self.assertFalse(self.tool("card_call", action="new", to="12345", brief="x")["success"])
+        self.assertNotIn("dial", json.dumps(self.ctx.tools["card_call"][1]["parameters"]["properties"]["action"]), "the agent has no way to dial")
+
+    def test_setup_and_store_tools(self):
+        cards = {c["app"]: c for c in self.tool("card_setup", action="list")["cards"]}
+        self.assertTrue({"calls", "email", "today", "prices", "cards"} <= set(cards)); self.assertNotIn("takeover", cards)
+        self.assertEqual((cards["calls"]["on"], cards["calls"]["ready"], cards["prices"]["on"]), (True, False, False))
+        st = self.tool("card_setup", action="status", app="calls")
+        self.assertTrue(st["success"] and not st["ready"] and all(r["how"] for r in st["requires"]))
+        self.assertIn("agent_id", [f["id"] for f in st["settable"]])
+        self.assertNotIn(self.hub.cfg["admin_key"], json.dumps(st))
+        r = self.tool("card_setup", action="set", app="calls", values={"agent_id": "agent_test"})
+        self.assertTrue(r["success"]); self.assertNotIn("agent", [m["id"] for m in r["missing"]])
+        self.assertTrue(r["missing"] and not r["ready"], "secrets are still missing: they only ever come from a vault card")
+        bad = self.tool("card_setup", action="set", app="calls", values={"auth_token": "s3cret"})
+        self.assertFalse(bad["success"]); self.assertIn("vault card", bad["error"])
+        self.assertTrue(self.tool("card_setup", action="set", app="calls", values={"agent_id": ""})["success"])
+        self.assertFalse(self.tool("card_setup", action="enable", app="takeover")["success"], "takeover is never switchable from a tool")
+        self.assertFalse(self.tool("card_setup", action="disable", app="inbox")["success"])
+        # an extra: off -> show_card explains, enable -> it opens, the agent may add a watch but can never approve
+        off = self.tool("show_card", card="prices")
+        self.assertFalse(off["success"]); self.assertIn("switched off", off["error"])
+        self.assertTrue(self.tool("card_setup", action="enable", app="prices")["on"])
+        self.assertTrue(self.tool("show_card", card="prices")["success"])
+        self.assertTrue(self.tool("card_do", card="prices", action="refresh")["success"])
+        no = self.tool("card_do", card="prices", action="approve_buy", id="x")
+        self.assertFalse(no["success"]); self.assertIn("user's tap", no["error"])
+        self.assertTrue(self.tool("card_setup", action="disable", app="prices")["success"])
+        # a card that isn't set up still shows, and the tool says what to offer
+        e = self.tool("show_card", card="email")
+        self.assertTrue(e["success"] and e["setup_needed"]); self.assertIn("card_setup", e["setup"])
+        self.assertTrue(self.tool("show_card", card="cards")["success"])
+        self.assertTrue(self.tool("card_setup", action="check", app="today")["success"])
 
     def test_browser_fence_blocks_agent_browser_tools_while_the_user_holds_control(self):
         P = self.P

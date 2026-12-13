@@ -38,7 +38,14 @@ in_c 'systemctl status hermes-cardhub --no-pager | head -4; systemctl show herme
   ls -la /root/.hermes/cardhub | head -20; ls /root/.hermes/plugins/live-cards /root/.hermes/skills/live-cards;
   grep -c "{{" /root/.hermes/skills/live-cards/SKILL.md; grep "plugins" /root/.hermes/stub-hermes.log'
 
-step "A. check every core card"
+step "A. install.sh printed, per card, ready or needs setup + the reason"
+in_c 'cd /opt/hermes-live-cards && ./install.sh --no-tailscale > /var/tmp/cards.txt 2>&1; grep -E "^  (core|recommended|extra) " /var/tmp/cards.txt;
+  grep -q "core *Calls *needs setup" /var/tmp/cards.txt && grep -q "Twilio" /var/tmp/cards.txt && echo "PASS Calls: needs setup, with the reason" || echo "FAIL Calls line";
+  grep -q "core *Needs you *ready" /var/tmp/cards.txt && echo "PASS Needs you: ready" || echo "FAIL inbox line";
+  grep -q "extra *Price watch *off" /var/tmp/cards.txt && echo "PASS extras are listed as off" || echo "FAIL extras line";
+  grep -E "^  (core|recommended|extra) " /var/tmp/cards.txt | grep -qi takeover && echo "FAIL takeover is listed" || echo "PASS takeover is not listed"'
+
+step "A. check every card"
 in_c 'cd /opt/hermes-live-cards && python3 tests/check_cards.py --dir /root/.hermes/cardhub --expect-user root'
 
 step "A. the plugin loads against this install (fake Hermes plugin context)"
@@ -57,7 +64,12 @@ r = json.loads(c.tools["show_card"]({"card": "routines"}))
 print("PASS" if r.get("success") and r["preview"].startswith("::preview{file=\"/root/.hermes/cardhub/out/routines.html") else "FAIL", "plugin tool show_card ->", r)
 j = json.loads(c.tools["card_job"]({"action": "new", "title": "Live cards are working"}))
 print("PASS" if j.get("success") else "FAIL", "plugin tool card_job new ->", j.get("id"))
-print("PASS" if sorted(c.tools) == ["card_draft","card_job","card_run","card_takeover","card_vault","card_wait","show_card"] and "live-cards" in c.transports else "FAIL", "7 tools, approval transport and", len(c.hooks), "hooks registered")
+print("PASS" if sorted(c.tools) == ["card_call","card_do","card_draft","card_job","card_run","card_setup","card_takeover","card_vault","card_wait","show_card"] and "live-cards" in c.transports else "FAIL", "10 tools, approval transport and", len(c.hooks), "hooks registered")
+s = json.loads(c.tools["card_setup"]({"action": "list"}))
+print("PASS" if s.get("success") and len(s["cards"]) >= 15 and not any("takeover" in json.dumps(x).lower() for x in s["cards"]) else "FAIL", "plugin tool card_setup list ->", len(s.get("cards", [])), "cards")
+k = json.loads(c.tools["card_call"]({"action": "new", "to": "+15550100", "name": "Install test", "brief": "never placed"}))
+w = json.loads(c.tools["card_call"]({"action": "wait", "id": k.get("id", ""), "timeout": 5}))
+print("PASS" if k.get("success") and w.get("status") == "SETUP_NEEDED" else "FAIL", "plugin tool card_call on a machine with no Twilio ->", w.get("status"), "(a Set up card, not an error)")
 PY'
 
 step "A. unit tests inside the clean machine"

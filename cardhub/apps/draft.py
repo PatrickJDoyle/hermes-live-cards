@@ -22,6 +22,10 @@ from aiohttp import web
 import hub
 
 KINDS = ["draft"]
+TIER = "recommended"
+TITLE = "Draft"
+BLURB = "Every email or reply as an editable draft. Send is the approval."
+OPEN = False
 ICON = "✉️"
 ADMIN_ACTIONS = ("mark_sent", "mark_failed")
 PUBLIC = ("to", "cc", "subject", "body", "thread_id", "status", "message_id", "note")

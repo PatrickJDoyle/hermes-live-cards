@@ -33,13 +33,13 @@ form{margin-top:12px;display:flex;flex-direction:column;gap:12px}
 </style></head><body><div class="wrap g-stage"><div class="glass g-card g-in">
 <div class=top><div><h1 class=g-h1 id=h>Save to vault</h1><div class="g-sub site" id=site></div></div><span class="g-chip g-num" id=ttl></span></div>
 <form id=f autocomplete=on>
- <div id=fLogin class="f hide"><span class=g-label>Email or username</span>
+ <div id=fLogin class="f hide"><span class=g-label id=idl>Email or username</span>
   <input id=identifier class=g-input name=username autocomplete=username autocapitalize=off autocorrect=off spellcheck=false inputmode=email></div>
  <div id=fPw class="grp hide">
   <div class="f"><span class=g-label id=pwl>Password</span>
    <div class=pw><input id=p1 class=g-input type=password autocomplete=current-password autocapitalize=off autocorrect=off spellcheck=false>
    <button type=button class="g-btn sm eye" data-a=eye id=eyeb>Show</button></div></div>
-  <div class="f"><span class=g-label>Again, to be sure</span>
+  <div class="f" id=fAgain><span class=g-label>Again, to be sure</span>
    <div class=pw><input id=p2 class=g-input type=password autocomplete=off autocapitalize=off autocorrect=off spellcheck=false></div></div>
   <div class=match id=match></div>
  </div>
@@ -72,15 +72,21 @@ G.on('click','[data-a=cancel]',async()=>{try{await G.post('cancel',{},{quiet:tru
 function err(m){const e=$('err');e.textContent=m||'';e.classList.toggle('show',!!m);if(m){const c=document.querySelector('.g-front .g-card');c.classList.remove('shake');void c.offsetWidth;c.classList.add('shake')}}
 function setup(){const k=S.kind,host=(S.origin||'').replace(/^https?:\/\//,'').replace(/\/.*$/,'');
  $('h').textContent=k==='payment'?'Save a card':(S.label&&S.label!==S.origin?S.label:host);
- $('site').textContent=k==='payment'?'Payment card → vault':(k==='secret'?'Token':'Login')+' · '+host;
- $('fLogin').classList.toggle('hide',k!=='login');$('fPw').classList.toggle('hide',k==='payment');$('fCard').classList.toggle('hide',k!=='payment');
- $('seeid').classList.toggle('hide',k!=='login');if(k==='secret'){$('pwl').textContent='Token / API key';$('p1').autocomplete='off'}}
+ $('site').textContent=k==='payment'?'Payment card → vault':/\.invalid$/.test(host)?'Private link → vault':(k==='secret'?'Token':'Login')+' · '+host;
+ const idl=k==='secret'?(S.identifier_label||''):'',ask=k==='login'||!!idl;      // a secret asks for an id only when the opener named one
+ $('fLogin').classList.toggle('hide',!ask);$('fPw').classList.toggle('hide',k==='payment');$('fCard').classList.toggle('hide',k!=='payment');
+ $('fAgain').classList.toggle('hide',k==='secret');if(k==='secret')$('match').classList.remove('show');
+ $('seeid').classList.toggle('hide',!ask);
+ if(idl){$('idl').textContent=idl;$('seeid').textContent=' and the '+idl;const i=$('identifier');i.autocomplete='off';i.removeAttribute('inputmode')}
+ if(k==='secret'){$('pwl').textContent='Token, key or private link';$('p1').autocomplete='off'}}
 G.on('submit','#f',async(el,e)=>{e.preventDefault();if(busy||!S)return;err('');const k=S.kind;let body;
  if(k==='payment')body={nick:$('nick').value,name:$('name').value,num:$('num').value,mm:$('mm').value,yy:$('yy').value,cvc:$('cvc').value,pc:$('pc').value};
- else{if(k==='login'&&!$('identifier').value.trim()){err('Enter the email or username.');return}
-  if(!$('p1').value){err('Enter the '+(k==='secret'?'token':'password')+'.');return}
-  if($('p1').value!==$('p2').value){err("The two entries don't match.");return}
-  body={identifier:k==='login'?$('identifier').value:'',password:$('p1').value,password2:$('p2').value}}
+ else{const idl=k==='secret'?(S.identifier_label||''):'';
+  if(k==='login'&&!$('identifier').value.trim()){err('Enter the email or username.');return}
+  if(idl&&!$('identifier').value.trim()){err('Enter the '+idl+'.');return}
+  if(!$('p1').value){err(k==='secret'?'Paste the token, key or link.':'Enter the password.');return}
+  if(k==='login'&&$('p1').value!==$('p2').value){err("The two entries don't match.");return}
+  body={identifier:k==='login'||idl?$('identifier').value:'',password:$('p1').value};if(k==='login')body.password2=$('p2').value}
  busy=true;$('go').disabled=true;$('go').innerHTML='<i class=spin></i> Saving…';
  try{const r=await fetch(C.base+'/x/vault/submit/'+C.id,{method:'POST',headers:{'Content-Type':'application/json','X-Card-Token':C.tok,'X-Card-Id':C.id,'X-Vault-Token':T},body:JSON.stringify(body)});
   const d=await r.json();body=null;

@@ -16,6 +16,9 @@ from aiohttp import web
 import hub
 
 KINDS = ["routines"]
+TIER = "recommended"
+TITLE = "Routines"
+BLURB = "Your scheduled Hermes jobs: history, Run now, Pause, and a push when one fails."
 CID = "routines"
 ICON = "⏱"
 RDIR = hub.data_dir("routines")

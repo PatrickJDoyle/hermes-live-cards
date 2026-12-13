@@ -1,0 +1,65 @@
+<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<!--GLASS-->
+<style>
+.wrap{max-width:480px}
+.top{display:flex;align-items:center;gap:10px}
+.top>div{flex:1;min-width:0}
+.big{font-size:17px;font-weight:750;letter-spacing:-.015em;overflow-wrap:anywhere}
+.ver{font-size:12px;color:var(--mu);margin-top:2px;overflow-wrap:anywhere}
+.warn{margin-top:10px;padding:10px 12px;font-size:12.5px;line-height:1.4;color:var(--orange);overflow-wrap:anywhere}
+.sh{font-size:12px;font-weight:750;color:var(--mu);letter-spacing:.03em;text-transform:uppercase;margin:14px 2px 7px}
+.list{background:var(--g-fill-strong);border-radius:var(--r-lg);overflow:hidden;box-shadow:inset 0 1px 0 var(--g-edge),inset 0 -1px 0 var(--g-edge-lo)}
+.c{display:flex;gap:9px;align-items:baseline;padding:8px 12px;border-top:1px solid var(--g-edge-lo);font-size:13px;line-height:1.35}
+.c:first-child{border-top:0}
+.c code{flex:0 0 auto;font:11.5px ui-monospace,monospace;color:var(--mu)}
+.c span{min-width:0;overflow-wrap:anywhere}
+.more{font-size:12px;color:var(--mu);padding:8px 12px}
+.log{margin-top:10px;padding:10px 12px;font:11.5px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow-y:auto}
+.res{margin-top:10px;padding:10px 12px;font-size:13px;line-height:1.4;overflow-wrap:anywhere}
+.res.no{color:var(--red)}
+.acts{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+.acts .g-btn{flex:1 1 auto;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.spin{width:14px;height:14px;border-radius:50%;border:2px solid color-mix(in srgb,var(--fg) 25%,transparent);border-top-color:var(--blue);animation:rot .7s linear infinite;display:inline-block;flex:0 0 auto}
+@keyframes rot{to{transform:rotate(360deg)}}
+.err{color:var(--red);font-size:12px;margin-top:8px;overflow-wrap:anywhere}
+.hide{display:none!important}
+</style></head><body><div class="wrap g-stage"><div class="glass g-card g-in">
+<div class=top><div><div class=big id=big>Checking…</div><div class=ver id=ver></div></div><i class="spin hide" id=spin></i>
+ <button type=button class="g-btn sm ghost" data-a=check aria-label="Check now" id=bCheck>↻</button></div>
+<div class="warn g-inset hide" id=warn></div>
+<div id=need class="g-need hide"></div>
+<div data-sec=incoming><div id=inc></div></div>
+<div data-sec=log><div class="log g-inset hide" id=log></div></div>
+<div class="res g-inset hide" id=res></div>
+<div class=acts id=acts></div>
+<div class=err id=err></div>
+</div></div>
+<!--GLASSJS-->
+<script>
+const {esc,$}=G;let S=null,busy=false;
+async function go(a,b){if(busy)return;busy=true;$('err').textContent='';try{await G.post(a,b||{},{quiet:true})}catch(e){$('err').textContent=e.message}busy=false;G.refresh(true)}
+G.on('click','[data-a]',el=>{const a=el.dataset.a;
+ if(a==='approve')go('approve',{id:el.dataset.id});else if(['check','update','rollback','cancel'].includes(a))go(a)});
+function ago(t){if(!t)return 'never';const s=Math.max(0,Date.now()/1000-t);return s<90?'just now':s<3600?Math.round(s/60)+'m ago':s<86400?Math.round(s/3600)+'h ago':Math.round(s/86400)+'d ago'}
+function render(){if(!S)return;const run=S.running,n=S.behind||0;
+ $('big').textContent=!S.loaded?'Checking…':run==='update'?'Updating Hermes…':run==='rollback'?'Rolling back…':n?n+' change'+(n===1?'':'s')+' waiting':'Hermes is up to date';
+ $('ver').textContent=S.loaded?[S.version,S.head?'at '+S.head+(S.head_date?' ('+S.head_date+')':''):'','checked '+ago(S.checked)].filter(Boolean).join(' · '):'';
+ $('spin').classList.toggle('hide',!run);$('bCheck').classList.toggle('hide',!!run);
+ const w=S.error||(S.dirty?'The Hermes checkout has local changes. Commit or stash them before updating: nothing is overwritten.':'');
+ $('warn').classList.toggle('hide',!w);$('warn').textContent=w;
+ const p=S.pending;$('need').classList.toggle('hide',!p);
+ if(p)G.patch($('need'),'<div class=h>Needs your OK</div><div class=q>'+esc(p.title)+'</div><div class=d>'+esc(p.detail)+'</div><code>'+esc(p.command)+'</code>'+
+  '<div class=acts><button type=button class="g-btn sm ghost" data-a=cancel>Cancel</button><button type=button class="g-btn sm orange" data-a=approve data-id="'+esc(p.id)+'">'+esc(p.label)+'</button></div>');
+ const inc=S.incoming||[],lim=+G.set.commits_shown||8;
+ G.patch($('inc'),inc.length?'<div class=sh>What\'s new</div><div class=list>'+inc.slice(0,lim).map(c=>'<div class=c><code>'+esc(c.sha)+'</code><span>'+esc(c.subject)+'</span></div>').join('')+
+  (n>Math.min(inc.length,lim)?'<div class=more>+'+(n-Math.min(inc.length,lim))+' more</div>':'')+'</div>':'');
+ const lg=S.log||[];$('log').classList.toggle('hide',!lg.length);
+ if(lg.length){const t=lg.join('\n');if($('log').textContent!==t){$('log').textContent=t;$('log').scrollTop=$('log').scrollHeight}}
+ const r=S.last;$('res').classList.toggle('hide',!r||!!run);if(r){$('res').textContent=r.text;$('res').classList.toggle('no',r.ok===false)}
+ const idle=!run&&!p;
+ G.patch($('acts'),idle?(S.can_rollback?'<button type=button class="g-btn sm" data-a=rollback>Roll back to '+esc(S.prev)+'</button>':'')+
+  (n&&!S.dirty?'<button type=button class="g-btn tint" data-a=update>Update Hermes</button>':''):'')}
+G.onSettings(render);
+G.every(30000,render);
+G.live({interval:2000,onData(d,st){if(st){S=st;render()}},floor:()=>!!S&&(!!S.running||!!S.pending)});
+</script></body></html>

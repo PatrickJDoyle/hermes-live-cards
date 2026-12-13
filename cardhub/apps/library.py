@@ -15,6 +15,9 @@ from aiohttp import web
 import hub
 
 KINDS = ["library"]
+TIER = "recommended"
+TITLE = "Library"
+BLURB = "Search and preview the files your agent made."
 CID = "library"
 ICON = "📁"
 CARD_HTTP = ("file",)      # /x/library/file is the only path a library card's own token may call

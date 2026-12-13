@@ -1,0 +1,67 @@
+<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<!--GLASS-->
+<style>
+.wrap{max-width:520px}
+.top{display:flex;align-items:center;gap:8px}
+.top .g-sub{flex:1;min-width:0}
+.list{margin-top:10px;background:var(--g-fill-strong);border-radius:var(--r-lg);overflow:hidden;box-shadow:inset 0 1px 0 var(--g-edge),inset 0 -1px 0 var(--g-edge-lo)}
+.it{display:flex;gap:10px;align-items:flex-start;padding:var(--g-rowpad) 12px;border-top:1px solid var(--g-edge-lo)}
+.it:first-child{border-top:0}
+.sd{flex:0 0 auto;width:10px;height:10px;border-radius:50%;margin-top:5px;background:#8e8e93}
+.sd.ok{background:var(--green)}.sd.failed{background:var(--red)}.sd.running{background:var(--blue);animation:pu 1.2s infinite}.sd.queued{background:var(--orange)}
+@keyframes pu{0%{box-shadow:0 0 0 0 rgba(10,132,255,.6)}70%{box-shadow:0 0 0 6px rgba(10,132,255,0)}100%{box-shadow:0 0 0 0 rgba(10,132,255,0)}}
+.tx{flex:1;min-width:0}
+.t1{font-size:14px;font-weight:700;line-height:1.3;overflow-wrap:anywhere}
+.t2{font-size:12px;color:var(--mu);line-height:1.35;margin-top:1px;overflow-wrap:anywhere}
+.t3{display:flex;align-items:center;gap:8px;margin-top:5px;flex-wrap:wrap}
+.dots{display:flex;gap:3px}
+.dots i{width:6px;height:6px;border-radius:50%;background:#8e8e93}
+.dots i.ok{background:var(--green)}.dots i.failed{background:var(--red)}.dots i.running{background:var(--blue)}.dots i.queued{background:var(--orange)}
+.pv{font-size:10.5px;font-weight:700;color:var(--mu);text-transform:uppercase;letter-spacing:.04em}
+.it .g-btn{flex:0 1 auto;align-self:center;max-width:45%;white-space:normal;overflow-wrap:anywhere}
+.empty,.note{font-size:12.5px;color:var(--mu);padding:12px;line-height:1.4}
+.res{margin-top:10px;padding:10px 12px;font-size:13px;line-height:1.4;overflow-wrap:anywhere}
+.res.bad{color:var(--red)}
+.err{color:var(--red);font-size:12px;margin-top:8px;overflow-wrap:anywhere}
+.hide{display:none!important}
+</style></head><body><div class="wrap g-stage"><div class="glass g-card g-in">
+<div class=top><div class=g-sub id=cnt>Loading…</div><button type=button class="g-btn sm ghost" data-a=refresh aria-label="Refresh">↻</button></div>
+<div id=need class="g-need hide"></div>
+<div data-sec=targets><div class=list id=list></div></div>
+<div data-sec=result><div class="res g-inset hide" id=res></div></div>
+<div class=err id=err></div>
+</div></div>
+<!--GLASSJS-->
+<script>
+const {esc,$}=G;let S=null,busy=false;
+const WORD={ok:'Deployed',failed:'Failed',running:'Deploying…',queued:'Queued',cancelled:'Cancelled'};
+const PV={coolify:'Coolify',github:'GitHub Actions'};
+const cls=s=>/^(ok|failed|running|queued|cancelled)$/.test(s)?s:'';
+function ago(t){if(!t)return '';const s=Math.max(0,Date.now()/1000-t);return s<90?'just now':s<3600?Math.round(s/60)+'m ago':s<86400?Math.round(s/3600)+'h ago':Math.round(s/86400)+'d ago'}
+async function go(a,b){if(busy)return;busy=true;$('err').textContent='';try{await G.post(a,b||{},{quiet:true})}catch(e){$('err').textContent=e.message}busy=false;G.refresh(true)}
+G.on('click','[data-a]',el=>{const a=el.dataset.a;
+ if(a==='refresh')go('refresh');
+ else if(a==='rollback')go('rollback',{key:el.dataset.key});
+ else if(a==='approve')go('approve',{id:el.dataset.id});
+ else if(a==='cancel')go('cancel')});
+function row(t){const d=t.latest||{},n=+G.set.history_dots||5;
+ return '<div class=it data-k="'+esc(t.key)+'"><i class="sd '+cls(d.status)+'"></i><div class=tx><div class=t1>'+esc(t.app)+'</div>'+
+  '<div class=t2>'+esc(WORD[d.status]||'No deploys yet')+(d.started?' · '+esc(ago(d.finished||d.started)):'')+(d.commit?' · '+esc(String(d.commit).slice(0,7)):'')+'</div>'+
+  (d.message?'<div class=t2>'+esc(d.message)+'</div>':'')+
+  '<div class=t3><span class=dots>'+(t.dots||[]).slice(0,n).reverse().map(s=>'<i class="'+cls(s)+'"></i>').join('')+'</span><span class=pv>'+esc(PV[t.provider]||t.provider)+'</span></div></div>'+
+  (t.action&&!S.pending&&!S.working?'<button type=button class="g-btn sm" data-a=rollback data-key="'+esc(t.key)+'">'+esc(t.action.label)+'</button>':'')+'</div>'}
+function render(){if(!S)return;const T=S.targets||[];
+ $('cnt').textContent=!S.loaded?'Reading your deploys…':S.working?'Sending…':T.length?(S.failed?S.failed+' failing':S.running?S.running+' deploying':'All '+T.length+' fine'):'No apps or workflows found';
+ const p=S.pending;
+ $('need').classList.toggle('hide',!p);
+ if(p)G.patch($('need'),'<div class=h>Needs your OK</div><div class=q>'+esc(p.title)+'</div><div class=d>'+esc(p.detail)+'</div><code>'+esc(p.command)+'</code>'+
+  '<div class=acts><button type=button class="g-btn sm ghost" data-a=cancel>Cancel</button><button type=button class="g-btn sm orange" data-a=approve data-id="'+esc(p.id)+'">'+esc(p.label)+'</button></div>');
+ let L=T;if(G.set.show_ok===false)L=T.filter(t=>!t.latest||t.latest.status!=='ok');
+ const errs=(S.errors||[]).map(e=>'<div class=note>'+esc(e.provider)+': '+esc(e.error)+'</div>').join('');
+ G.patch($('list'),(L.length?L.map(row).join(''):S.loaded&&!errs?'<div class=empty>'+(T.length?'Everything is deployed and fine.':'Nothing has been deployed yet.')+'</div>':'')+errs);
+ $('list').classList.toggle('hide',!L.length&&!errs&&!S.loaded);
+ const r=S.last;$('res').classList.toggle('hide',!r);if(r){$('res').textContent=r.text;$('res').classList.toggle('bad',r.ok===false)}}
+G.onSettings(render);
+G.every(30000,render);
+G.live({interval:2500,onData(d,st){if(st){S=st;render()}},floor:()=>!!S&&(S.running>0||!!S.pending||S.working)});
+</script></body></html>

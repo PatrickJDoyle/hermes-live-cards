@@ -1,0 +1,84 @@
+<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<!--GLASS-->
+<style>
+.wrap{max-width:520px}
+.top{display:flex;align-items:center;gap:8px}
+.top .g-sub{flex:1;min-width:0}
+.sec{margin-top:12px}
+.mc{background:var(--g-fill-strong);border-radius:var(--r-lg);padding:11px 12px;margin-top:8px;box-shadow:inset 0 1px 0 var(--g-edge),inset 0 -1px 0 var(--g-edge-lo)}
+.mh{display:flex;align-items:center;gap:8px;min-width:0}
+.mh b{font-size:14.5px;font-weight:700;flex:1;min-width:0;overflow-wrap:anywhere}
+.lv{flex:0 0 auto;width:10px;height:10px;border-radius:50%;background:var(--green)}
+.lv.warn{background:var(--orange)}.lv.red{background:var(--red)}
+.x{appearance:none;border:0;background:transparent;color:var(--mu);font:inherit;font-size:12px;font-weight:650;cursor:pointer;padding:6px 2px;flex:0 0 auto}
+.m{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12.5px}
+.m .n{flex:0 0 84px;min-width:0;color:var(--mu);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.m .g-bar{flex:1;min-width:30px}
+.m .g-bar>i::after{display:none}
+.m .g-bar.warn>i{background:var(--orange)}.m .g-bar.red>i{background:var(--red)}
+.m .p{flex:0 0 auto;font-variant-numeric:tabular-nums;font-weight:650;min-width:34px;text-align:right}
+.meta{font-size:11.5px;color:var(--mu);margin-top:7px;line-height:1.4;overflow-wrap:anywhere}
+.bad{font-size:12.5px;color:var(--red);font-weight:600;margin-top:7px;overflow-wrap:anywhere}
+.fx{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px}
+.fx .g-btn{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.add{display:flex;gap:6px;margin-top:12px}
+.add input{flex:1;min-width:0}
+.res{margin-top:10px;padding:10px 12px;font-size:12.5px;line-height:1.4;white-space:pre-wrap;overflow-wrap:anywhere}
+.res.no{color:var(--red)}
+.err{color:var(--red);font-size:12px;margin-top:8px;overflow-wrap:anywhere}
+.hide{display:none!important}
+</style></head><body><div class="wrap g-stage"><div class="glass g-card g-in">
+<div class=top><div class=g-sub id=cnt>Checking…</div><button type=button class="g-btn sm ghost" data-a=refresh aria-label="Refresh">↻</button></div>
+<div id=need class="g-need hide"></div>
+<div class=sec data-sec=local><div id=local></div></div>
+<div class=sec data-sec=hosts><div id=hosts></div></div>
+<div class=add><input class=g-input id=host placeholder="Add a host: user@host" autocapitalize=off autocorrect=off spellcheck=false enterkeyhint=done autocomplete=off><button type=button class="g-btn sm" data-a=add>Add</button></div>
+<div data-sec=result><div class="res g-inset hide" id=res></div></div>
+<div class=err id=err></div>
+</div></div>
+<!--GLASSJS-->
+<script>
+const {esc,$}=G;let S=null,busy=false;
+const lv=s=>/^(warn|red)$/.test(s)?s:'';
+async function go(a,b){if(busy)return;busy=true;$('err').textContent='';try{await G.post(a,b||{},{quiet:true})}catch(e){$('err').textContent=e.message}busy=false;G.refresh(true)}
+function add(){const v=$('host').value.trim();if(!v)return;$('host').value='';go('add_host',{host:v})}
+G.on('click','[data-a]',el=>{const a=el.dataset.a,d=el.dataset;
+ if(a==='refresh')go('refresh');
+ else if(a==='add')add();
+ else if(a==='rm')go('remove_host',{host:d.host});
+ else if(a==='fix')go('fix',{machine:d.machine,fix:d.fix,arg:d.arg});
+ else if(a==='approve')go('approve',{id:d.id});
+ else if(a==='cancel')go('cancel')});
+G.on('keydown','#host',(el,e)=>{if(e.key==='Enter'){e.preventDefault();add()}});
+function meter(n,pct,level){const p=Math.max(0,Math.min(100,+pct||0));
+ return '<div class=m><span class=n>'+esc(n)+'</span><div class="g-bar '+lv(level)+'"><i style="width:'+p+'%"></i></div><span class=p>'+p+'%</span></div>'}
+function machine(m,local){let h='<div class=mc data-k="'+esc(m.id)+'"><div class=mh><i class="lv '+lv(m.level)+'"></i><b>'+esc(m.name)+'</b>'+
+  (local?'':'<button type=button class=x data-a=rm data-host="'+esc(m.id)+'">Remove</button>')+'</div>';
+ if(!m.ok)return h+'<div class=bad>Unreachable: '+esc(m.error||'no answer')+'</div></div>';
+ const disks=(m.disks||[]).filter(d=>G.set.show_fine!==false||d.level!=='ok');
+ h+=disks.map(d=>meter(d.mount,d.pct,d.level)).join('');
+ if(m.mem)h+=meter('Memory',m.mem.pct,m.mem.pct>=(+G.set.mem_warn||90)?'warn':'');
+ const bits=[];
+ (m.disks||[]).slice(0,3).forEach(d=>bits.push(esc(d.mount)+' '+esc(d.used_h)+' of '+esc(d.total_h)));
+ if(m.mem)bits.push('memory '+esc(m.mem.used_h)+' of '+esc(m.mem.total_h));
+ if(m.load)bits.push('load '+esc(m.load.l1)+' on '+esc(m.load.cpus)+' CPU'+(m.load.cpus===1?'':'s'));
+ if(bits.length)h+='<div class=meta>'+bits.join(' · ')+'</div>';
+ if(m.systemd===false)h+='<div class=meta>No systemd on this machine, so services are not checked.</div>';
+ const up=(m.services||[]).filter(s=>s.state==='active').map(s=>s.unit);
+ if(up.length)h+='<div class=meta>Running: '+up.map(esc).join(', ')+'</div>';
+ const down=(m.services||[]).filter(s=>s.state!=='active').map(s=>s.unit+' ('+s.state+')');
+ const bad=(m.failed||[]).map(u=>u+' (failed)').concat(down.filter(x=>!(m.failed||[]).some(u=>x.indexOf(u+' ')===0)));
+ if(bad.length)h+='<div class=bad>'+bad.map(esc).join(', ')+'</div>';
+ if((m.fixes||[]).length&&!S.pending&&!S.working)h+='<div class=fx>'+m.fixes.map(f=>'<button type=button class="g-btn sm" data-a=fix data-machine="'+esc(m.id)+'" data-fix="'+esc(f.fix)+'" data-arg="'+esc(f.arg)+'">'+esc(f.label)+'</button>').join('')+'</div>';
+ return h+'</div>'}
+function render(){if(!S)return;const n=(S.local?1:0)+(S.hosts||[]).length;
+ $('cnt').textContent=!S.loaded?'Checking…':S.working?'Running the fix…':S.red?S.red+' need'+(S.red===1?'s':'')+' attention':S.warn?S.warn+' to keep an eye on':n===1?'This machine is healthy':'All '+n+' machines are healthy';
+ const p=S.pending;$('need').classList.toggle('hide',!p);
+ if(p)G.patch($('need'),'<div class=h>Needs your OK</div><div class=q>'+esc(p.title)+'</div><div class=d>'+esc(p.detail)+'</div><code>'+esc(p.command)+'</code>'+
+  '<div class=acts><button type=button class="g-btn sm ghost" data-a=cancel>Cancel</button><button type=button class="g-btn sm orange" data-a=approve data-id="'+esc(p.id)+'">'+esc(p.label)+'</button></div>');
+ G.patch($('local'),S.local?machine(S.local,true):'');
+ G.patch($('hosts'),(S.hosts||[]).map(m=>machine(m,false)).join(''));
+ const r=S.last;$('res').classList.toggle('hide',!r);if(r){$('res').textContent=r.text;$('res').classList.toggle('no',r.ok===false)}}
+G.onSettings(render);
+G.live({interval:3000,onData(d,st){if(st){S=st;render()}},floor:()=>!!S&&(!!S.pending||S.working)});
+</script></body></html>

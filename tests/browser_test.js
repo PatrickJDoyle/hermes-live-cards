@@ -4,6 +4,10 @@
 //   xss       : hostile strings in every field render as text; no inline handlers exist; nothing executes
 //   layout    : no horizontal overflow, every input >= 16px, header ~36px, at 320/375/960, both faces, light + dark
 //   settings  : flip in place, save through the card's own action, apply live to another copy, "just this card"
+//   setup     : the "Set up" face of every card that has requirements, the per-section hints, the switched-off face
+//   store     : the Cards card: tiers, real toggles against the hub (no restart), setup from the store
+//   calls     : the Calls card's approval, live and summary faces
+// Per-card content lives in tests/cards/<name>.js: { demo, hostile, faces } (made-up demo copy and hostile strings).
 const T = JSON.parse(process.env.CARD_TEST);
 const { chromium } = require(T.playwright);
 const fs = require('fs'), path = require('path');
@@ -50,6 +54,12 @@ const DEMO = {
   takeover: () => ({ state: { v: 'x', phase: 'error', reason: "Can't reach the agent's browser: no Hermes browser is running" } }),
 };
 
+// Cards added in 1.1 bring their own fixtures (tests/cards/<name>.js).
+const FIX = {};
+for (const f of fs.readdirSync(path.join(__dirname, 'cards')).filter(f => f.endsWith('.js'))) FIX[path.basename(f, '.js')] = require(path.join(__dirname, 'cards', f));
+const NEW = Object.keys(FIX).filter(k => FIX[k].hostile && T.cards[k]).sort();      // cards with a full fixture and an open card
+for (const k of NEW) DEMO[k] = () => FIX[k].demo(now());
+
 // Hostile content for the XSS pass: every string a server could ever send.
 const HOSTILE = {
   job: () => ({ top: { title: E(0), subtitle: E(1), phase: 'running', error: E(2), progress: { pct: 50, label: E(3) }, approval: { description: E(0), command: E(4), payload: E(1), choices: [E(0), E(4), 'deny'] },
@@ -74,7 +84,9 @@ async function stub(page, cid, make) {
     Object.assign(j, d.top || {});
     if (d.events && new URL(route.request().url()).searchParams.get('since') === '0') { j.events = d.events.map(e => ({ t: now(), ...e })); j.n = d.events.length; }
     else if (d.events) { j.events = []; j.n = d.events.length; }
-    if (d.state) { j.state = d.state; }
+    if (d.state) { j.state = d.state; delete j.setup; delete j.off; }     // stubbed content: the card is "set up"
+    if (d.setup) j.setup = d.setup;
+    if (d.off) { j.off = d.off; delete j.state; }
     await route.fulfill({ json: j, headers: { 'access-control-allow-origin': '*' } });
   });
 }
@@ -87,7 +99,7 @@ async function open(browser, file, { width = 375, dark = false, clock = false, h
   page.on('console', m => { if (m.type() === 'error' && !/Failed to load resource|ERR_/.test(m.text())) page.errors.push(m.text()); });
   await page.addInitScript(({ css, hermes }) => {
     document.addEventListener('DOMContentLoaded', () => { const st = document.createElement('style'); st.textContent = css; document.head.prepend(st); });
-    if (hermes) window.hermes = { send: t => { (window.__sent = window.__sent || []).push(t); return Promise.resolve({ ok: true }); } };
+    if (hermes) window.hermes = { send: (t, o) => { (window.__sent = window.__sent || []).push(t); (window.__opts = window.__opts || []).push(o || null); return Promise.resolve({ ok: true }); } };
   }, { css: THEME(dark), hermes });
   if (clock) await page.clock.install();
   page.polls = [];
@@ -171,6 +183,12 @@ async function governor(browser) {
 
 async function xss(browser) {
   const kinds = [['job', 'job'], ['jobq', 'job'], ['today', 'today'], ['routines', 'routines'], ['inbox', 'inbox'], ['library', 'library'], ['draft', 'draft'], ['vault', 'vault'], ['takeover', 'takeover']];
+  for (const k of NEW) { HOSTILE[k] = () => FIX[k].hostile(E, EVIL); kinds.push([k, k]); }
+  // hostile strings in the Set up face, the hints and the switched-off face too (they are drawn by the shared runtime)
+  HOSTILE.setupface = () => ({ setup: { app: E(0), title: E(1), ready: false, items: EVIL.map((t, i) => ({ id: t, label: t, why: t, ok: i % 2 === 0, optional: i === 3, section: t })) } });
+  HOSTILE.hints = () => ({ ...DEMO.today(), setup: { app: 'today', title: E(1), ready: true, items: [{ id: 'calendar', label: E(1), why: E(3), ok: false, optional: true, section: 'calendar' }, { id: 'x', label: E(0), why: E(4), ok: false, optional: true, section: E(1) }] } });
+  HOSTILE.offface = () => ({ off: { app: E(0), title: E(1) } });
+  kinds.push(['setupface', 'usage'], ['hints', 'today'], ['offface', 'usage']);
   for (const [name, card] of kinds) {
     const p = await open(browser, T.cards[card].card, { hermes: true });
     await stub(p, T.cards[card].id, () => HOSTILE[name](T.cards.job.tok));
@@ -178,7 +196,7 @@ async function xss(browser) {
     await go(p, 1100);
     // press everything: toggles, tabs, rows, every data-* button (POSTs are swallowed so nothing real happens)
     await p.route(u => /\/act\/(?!settings)/.test(u.pathname), r => r.request().method() === 'POST' ? r.fulfill({ body: 'ok', headers: { 'access-control-allow-origin': '*' } }) : r.continue());
-    for (const sel of ['[data-toggle]', '[data-type]', '#tabs button', '[data-nav]', '[data-say]', '[data-a]', '[data-act]', '[data-i]', '[data-tab]', '[data-b]', '[data-send]']) {
+    for (const sel of ['[data-toggle]', '[data-type]', '#tabs button', '[data-nav]', '[data-say]', '[data-a]', '[data-act]', '[data-i]', '[data-tab]', '[data-b]', '[data-send]', '[data-row]', '[data-tog]', '[data-su]', '[data-g=setup]', '[data-id]', '[data-x]']) {
       const els = await p.$$(sel);
       for (const el of els.slice(0, 8)) { try { await el.click({ timeout: 300, force: true }); } catch (e) { } }
     }
@@ -198,7 +216,7 @@ async function xss(browser) {
 
 async function layout(browser) {
   const shots = T.shots; if (shots) fs.mkdirSync(shots, { recursive: true });
-  const kinds = ['job', 'today', 'routines', 'inbox', 'library', 'draft', 'vault', 'takeover'];
+  const kinds = ['job', 'today', 'routines', 'inbox', 'library', 'draft', 'vault', 'takeover', ...NEW];
   const problems = [];
   for (const kind of kinds) for (const width of [320, 375, 960]) for (const dark of [false, true]) {
     if (width === 320 && dark) continue;
@@ -232,7 +250,195 @@ async function layout(browser) {
     }
     await p.context().close();
   }
-  ok(problems.length === 0, 'layout: 8 cards x 320/375/960 x light/dark x front/back: no overflow, inputs >= 16px, 36px header', '\n   ' + problems.slice(0, 14).join('\n   '));
+  ok(problems.length === 0, `layout: ${kinds.length} cards x 320/375/960 x light/dark x front/back: no overflow, inputs >= 16px, 36px header`, '\n   ' + problems.slice(0, 14).join('\n   '));
+}
+
+// One measured look at whatever the page shows now: overflow, small inputs, dead space, page errors. Optional screenshot.
+async function measure(p, tag, problems, shot) {
+  const m = await p.evaluate(() => {
+    const vis = e => e.offsetParent !== null && getComputedStyle(e).visibility !== 'hidden';
+    const se = document.scrollingElement, face = document.querySelector('.g-front');
+    return { sw: se.scrollWidth, cw: se.clientWidth,
+      small: [...document.querySelectorAll('input,textarea,select')].filter(vis).filter(e => parseFloat(getComputedStyle(e).fontSize) < 16).map(e => e.id || e.className),
+      wide: [...face.querySelectorAll('*')].filter(vis).filter(e => { const r = e.getBoundingClientRect(); return r.right > se.clientWidth + 1 && !e.closest('.wx,.tabs,.g-snap,table,pre') }).map(e => e.className || e.tagName).slice(0, 4),
+      faceH: face.getBoundingClientRect().height, docH: Math.max(document.body.scrollHeight, document.body.getBoundingClientRect().height) };
+  });
+  if (m.sw > m.cw) problems.push(`${tag}: horizontal overflow ${m.sw} > ${m.cw}`);
+  if (m.wide.length) problems.push(`${tag}: elements past the right edge: ${m.wide.join(', ')}`);
+  if (m.small.length) problems.push(`${tag}: inputs under 16px: ${m.small.join(', ')}`);
+  if (m.docH > m.faceH + 40) problems.push(`${tag}: ${Math.round(m.docH - m.faceH)}px of dead space under the card`);
+  if (p.errors.length) problems.push(`${tag}: page errors ${p.errors.join(' | ')}`);
+  if (T.shots && shot) { fs.mkdirSync(T.shots, { recursive: true }); await p.screenshot({ path: path.join(T.shots, shot + '.png'), fullPage: true }); }
+}
+const VIEWS = [[375, false], [375, true], [960, false], [960, true]];
+const vtag = (w, dark) => `${w}-${dark ? 'dark' : 'light'}`;
+
+// The "Set up" face: what a card shows when its app still needs something. No stubbing of the card here: T.bare is a
+// hub with nothing configured, so every checklist below is the real one.
+async function setupFaces(browser) {
+  const problems = [];
+  for (const [name, c] of Object.entries(T.bare)) {
+    for (const [width, dark] of VIEWS) {
+      const p = await open(browser, c.card, { width, dark, hermes: true });
+      await go(p, 1300);
+      const tag = `setup ${name} ${vtag(width, dark)}`;
+      const r = await p.evaluate(() => {
+        const vis = e => e.offsetParent !== null;
+        const card = document.querySelector('.g-front .g-card');
+        return { h: (document.querySelector('.g-su-h') || {}).textContent, items: [...document.querySelectorAll('.g-su-it')].map(e => ({ cls: e.className.replace('g-su-it ', ''), mark: !!e.querySelector('.g-su-m svg'), label: e.querySelector('b').textContent, why: (e.querySelector('small') || {}).textContent || '' })),
+          btn: (document.querySelector('[data-g=setup]') || {}).textContent, body: [...card.children].filter(vis).map(e => e.className.split(' ')[0]), note: (document.querySelector('.g-su-note') || {}).textContent || '',
+          blocked: G.blocked, state: G.state, text: card.textContent };
+      });
+      const want = c.items;
+      const good = r.h === 'Set up ' + c.title && r.items.length === want.length && r.items.every((it, i) => it.mark && it.why && it.cls === (want[i].ok ? 'ok' : want[i].optional ? 'opt' : 'no'))
+        && r.btn === 'Set this up with Hermes' && JSON.stringify(r.body) === '["g-hdr","g-su"]' && r.blocked && r.state === null && /vault card/.test(r.note) && !/undefined|null|NaN|Traceback|error/i.test(r.text);
+      if (!good) problems.push(`${tag}: ${JSON.stringify(r).slice(0, 500)}`);
+      await measure(p, tag, problems, `setup-${name}-${vtag(width, dark)}`);
+      if (width === 375 && !dark) {
+        await p.click('[data-g=setup]'); await p.waitForTimeout(250);
+        const s = await p.evaluate(() => ({ sent: window.__sent || [], opts: window.__opts || [], toast: (document.querySelector('.g-toast') || {}).textContent }));
+        const t = s.sent[0] || '';
+        const firstMissing = want.find(i => !i.ok).label;
+        if (!(s.sent.length === 1 && t.length <= 480 && t.includes('card_setup app: ' + name) && t.includes(firstMissing.slice(0, 20)) && t.includes('references/setup.md') && t.includes('card_vault') && /never typed in chat/.test(t)
+          && s.opts[0] && s.opts[0].hidden === true && /walk you through/.test(s.toast))) problems.push(`${tag}: the setup turn is wrong: ${JSON.stringify(s)}`);
+      }
+      await p.context().close();
+    }
+  }
+  ok(problems.length === 0, `setup: ${Object.keys(T.bare).length} cards with requirements each show a clean Set up face (tick/cross + why per item) at 375/960, light/dark, and the button sends one hidden turn`, '\n   ' + problems.slice(0, 12).join('\n   '));
+
+  // outside the Hermes app there is no window.hermes: the button says so instead of failing
+  let p = await open(browser, T.bare.usage.card); await go(p, 1100);
+  await p.click('[data-g=setup]'); await p.waitForTimeout(200);
+  ok(/Open this card in the Hermes app/.test(await p.textContent('.g-toast')), 'setup: without the host app the button explains itself');
+  await p.context().close();
+
+  // once the requirement is met, the same card simply starts working on its next poll (no reload)
+  let ready = false;
+  p = await open(browser, T.cards.usage.card);
+  await stub(p, 'usage', () => ready ? DEMO.usage() : { setup: { app: 'usage', title: 'Claude usage', ready: false, items: [{ id: 'signin', label: 'Claude Code signed in', why: 'Reads your plan usage.', ok: false, optional: false }] } });
+  await go(p, 1100);
+  const before = await p.evaluate(() => ({ su: !!document.querySelector('.g-su'), blocked: G.blocked }));
+  ready = true; await p.dispatchEvent('.g-card', 'pointerdown'); await p.waitForTimeout(2600);
+  const after = await p.evaluate(() => ({ su: !!document.querySelector('.g-su'), blocked: G.blocked, cls: document.querySelector('.g-front .g-card').classList.contains('g-needs-setup'), shown: [...document.querySelector('.g-front .g-card').children].filter(e => e.offsetParent !== null).length }));
+  ok(before.su && before.blocked && !after.su && !after.blocked && !after.cls && after.shown >= 2, 'setup: when the requirement is met the card starts working on its next poll', JSON.stringify({ before, after }));
+  await p.context().close();
+
+  // optional parts degrade per section: Today without a calendar or a location shows one-line hints, the rest works
+  const hp = [];
+  for (const [width, dark] of VIEWS) {
+    p = await open(browser, T.cards.today.card, { width, dark, hermes: true });
+    await stub(p, 'today', () => FIX.today_hints.demo(now()));
+    await go(p, 1300);
+    const r = await p.evaluate(() => { const cal = document.querySelector('[data-sec=calendar]'), h = cal.querySelector('.g-hint');
+      return { hint: h && h.offsetParent !== null ? h.textContent : null, others: [...cal.children].filter(e => e !== h && e.offsetParent !== null).length, greet: document.getElementById('greet').offsetParent !== null,
+        su: !!document.querySelector('.g-su'), wx: (document.querySelector('[data-sec=weather] .g-hint') || {}).textContent || null, hints: document.querySelectorAll('.g-hint').length }; });
+    if (!(r.hint && /Calendar/.test(r.hint) && /Set up$/.test(r.hint) && r.others === 0 && r.greet && !r.su && r.wx && r.hints === 2)) hp.push(`today hints ${vtag(width, dark)}: ${JSON.stringify(r)}`);
+    await measure(p, `today hints ${vtag(width, dark)}`, hp, `today-hints-${vtag(width, dark)}`);
+    if (width === 375 && !dark) {
+      await p.click('[data-sec=calendar] .g-hint'); await p.waitForTimeout(200);
+      const sent = await p.evaluate(() => window.__sent || []);
+      if (!(sent.length === 1 && sent[0].includes('card_setup app: today') && sent[0].includes('Calendar'))) hp.push('today hints: tapping the hint should send the setup turn ' + JSON.stringify(sent));
+      // a section the user hid stays hidden: no hint is forced back in
+      await p.click('[data-g=cog]'); await p.waitForTimeout(700); await p.click('[data-t=section][data-v=calendar]'); await p.waitForTimeout(700); await p.click('[data-g=done]'); await p.waitForTimeout(700);
+      const hidden = await p.evaluate(() => getComputedStyle(document.querySelector('[data-sec=calendar]')).display);
+      if (hidden !== 'none') hp.push('today hints: a section hidden in the cog must stay hidden, got display ' + hidden);
+      await p.click('[data-g=cog]'); await p.waitForTimeout(600); await p.click('[data-g=reset]'); await p.waitForTimeout(600);
+    }
+    await p.context().close();
+  }
+  ok(hp.length === 0, 'setup: Today without a calendar or location keeps working and shows a "connect" hint per section', '\n   ' + hp.join('\n   '));
+
+  // a card whose app was switched off says so (and where to switch it back on)
+  const op = [];
+  for (const [width, dark] of VIEWS) {
+    p = await open(browser, T.cards.usage.card, { width, dark, hermes: true });
+    await stub(p, 'usage', () => ({ off: { app: 'usage', title: 'Claude usage' } }));
+    await go(p, 1100);
+    const r = await p.evaluate(() => ({ h: (document.querySelector('.g-su-h') || {}).textContent, btn: (document.querySelector('.g-su [data-say]') || {}).textContent, body: [...document.querySelector('.g-front .g-card').children].filter(e => e.offsetParent !== null).length }));
+    if (!(r.h === 'This card is switched off' && r.btn === 'Open Cards' && r.body === 2)) op.push(`off face ${vtag(width, dark)}: ${JSON.stringify(r)}`);
+    await measure(p, `off face ${vtag(width, dark)}`, op, `off-usage-${vtag(width, dark)}`);
+    if (width === 375 && !dark) { await p.click('.g-su [data-say]'); await p.waitForTimeout(200); if ((await p.evaluate(() => window.__sent || []))[0] !== 'show the cards card') op.push('off face: Open Cards should ask for the cards card'); }
+    await p.context().close();
+  }
+  ok(op.length === 0, 'setup: a switched-off card says so and points at the Cards card', '\n   ' + op.join('\n   '));
+}
+
+// The Cards card against the real hub: what is listed, and toggles that really load and unload apps.
+async function store(browser) {
+  const admin = async (pth, body) => (await fetch(T.store.url + pth, { method: body ? 'POST' : 'GET', headers: { 'X-Admin-Key': T.admin, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }));
+  const listed = async () => Object.fromEntries((await (await admin('/api/cards')).json()).cards.map(c => [c.name, c]));
+  const health = async () => (await (await fetch(T.store.url + '/health')).json()).apps;
+  const problems = [];
+  for (const [width, dark] of VIEWS) {
+    const p = await open(browser, T.store.card, { width, dark, hermes: true });
+    await go(p, 1500);
+    const r = await p.evaluate(() => ({ secs: [...document.querySelectorAll('.sec')].map(s => ({ t: s.querySelector('.sh b').textContent, n: s.querySelectorAll('.it').length, sw: s.querySelectorAll('.g-sw').length, lock: s.querySelectorAll('.lock').length })),
+      rows: [...document.querySelectorAll('.it')].map(e => ({ t: e.querySelector('.t1 b').textContent, blurb: e.querySelector('.t2').textContent, st: e.querySelector('.st').textContent })), text: document.querySelector('.g-front').textContent, cnt: document.getElementById('cnt').textContent }));
+    const [core, rec, ext] = r.secs;
+    if (!(r.secs.length === 3 && core.t === 'Core' && core.n === 5 && core.sw === 0 && core.lock === 5 && rec.t === 'Recommended' && rec.n === 5 && rec.sw === 5 && ext.t === 'Extras' && ext.n === 5 && ext.sw === 5)) problems.push(`store ${vtag(width, dark)}: tiers wrong ${JSON.stringify(r.secs)}`);
+    if (!r.rows.every(x => x.t && x.blurb && /^(Ready|Needs setup|Off)$/.test(x.st))) problems.push(`store ${vtag(width, dark)}: every card needs a title, a one-line description and a status ${JSON.stringify(r.rows).slice(0, 300)}`);
+    if (/takeover/i.test(r.text)) problems.push('store: takeover must never be listed');
+    await measure(p, `store ${vtag(width, dark)}`, problems, `store-${vtag(width, dark)}`);
+    await p.click('[data-row=calls]'); await p.waitForTimeout(300);
+    const ex = await p.evaluate(() => ({ items: document.querySelectorAll('.it[data-k=calls] .g-su-it').length, crosses: document.querySelectorAll('.it[data-k=calls] .g-su-it.no').length, btn: !!document.querySelector('[data-su=calls]') }));
+    if (!(ex.items >= 4 && ex.crosses >= 4 && ex.btn)) problems.push(`store ${vtag(width, dark)}: an opened row shows the checklist and the setup button ${JSON.stringify(ex)}`);
+    await measure(p, `store open ${vtag(width, dark)}`, problems, `store-open-${vtag(width, dark)}`);
+    if (width === 375 && !dark) {
+      await p.click('[data-su=calls]'); await p.waitForTimeout(250);
+      const s = await p.evaluate(() => ({ sent: window.__sent || [], opts: window.__opts || [] }));
+      if (!(s.sent.length === 1 && s.sent[0].includes('card_setup app: calls') && s.opts[0] && s.opts[0].hidden)) problems.push('store: "Set this up with Hermes" from the store should send the hidden setup turn ' + JSON.stringify(s));
+    }
+    await p.context().close();
+  }
+  ok(problems.length === 0, 'store: Core / Recommended / Extras with a description, status and toggle per card; core is locked, takeover is absent; 375/960, light/dark', '\n   ' + problems.slice(0, 10).join('\n   '));
+
+  const p = await open(browser, T.store.card, { hermes: true }); await go(p, 1500);
+  const was = (await listed()).deploys.enabled;
+  await p.click('[data-tog=deploys]'); await p.waitForTimeout(1800);
+  const on = { hub: (await listed()).deploys.enabled, kinds: (await health()).includes('deploys'), sw: await p.evaluate(() => document.querySelector('[data-tog=deploys]').classList.contains('on')), st: await p.evaluate(() => document.querySelector('.it[data-k=deploys] .st').textContent),
+    opened: await p.evaluate(() => document.querySelectorAll('.it[data-k=deploys] .g-su-it').length) };
+  ok(!was && on.hub && on.kinds && on.sw && on.st === 'Needs setup' && on.opened >= 1, 'store: switching an extra on loads it at once, and a card that needs setup opens its checklist', JSON.stringify(on));
+  await p.click('[data-tog=deploys]'); await p.waitForTimeout(1800);
+  const off = { hub: (await listed()).deploys.enabled, kinds: (await health()).includes('deploys'), sw: await p.evaluate(() => document.querySelector('[data-tog=deploys]').classList.contains('on')), st: await p.evaluate(() => document.querySelector('.it[data-k=deploys] .st').textContent) };
+  ok(!off.hub && !off.kinds && !off.sw && off.st === 'Off', 'store: switching it off unloads it', JSON.stringify(off));
+  await p.click('[data-tog=library]'); await p.waitForTimeout(1500);
+  const lib = !(await health()).includes('library');
+  await p.click('[data-tog=library]'); await p.waitForTimeout(1500);
+  ok(lib && (await health()).includes('library'), 'store: a recommended card can be switched off and on again');
+  ok(await p.evaluate(() => !document.querySelector('[data-tog=calls]') && !document.querySelector('[data-tog=inbox]') && !document.querySelector('[data-tog=takeover]')), 'store: no switch exists for core cards or for takeover');
+  await p.context().close();
+}
+
+// Visual QA of the Calls card: the approval, live and summary faces (made-up copy from tests/cards/calls.js).
+async function callFaces(browser) {
+  const problems = [], seen = {};
+  for (const face of ['approval', 'live', 'summary']) for (const [width, dark] of VIEWS) {
+    const p = await open(browser, T.cards.calls.card, { width, dark, hermes: true });
+    await stub(p, T.cards.calls.id, () => FIX.calls.faces[face](now()));
+    await go(p, 1500);
+    const tag = `calls ${face} ${vtag(width, dark)}`;
+    const text = await p.evaluate(() => { const c = document.querySelector('.g-front .g-card'); return { t: c.innerText, btns: [...c.querySelectorAll('button')].filter(b => b.offsetParent !== null).map(b => b.textContent.trim()), inputs: [...c.querySelectorAll('textarea,input')].filter(b => b.offsetParent !== null).length, su: !!document.querySelector('.g-su') }; });
+    seen[face] = text;
+    if (text.su) problems.push(`${tag}: the Set up face is showing over stubbed content`);
+    await measure(p, tag, problems, `calls-${face}-${vtag(width, dark)}`);
+    await p.context().close();
+  }
+  const a = seen.approval, l = seen.live, s = seen.summary;
+  ok(a.btns.includes('Dial') && a.btns.includes('Cancel') && a.inputs >= 1 && /AI assistant calling on behalf of/.test(a.t) && !a.btns.includes('Hang up'), 'calls: the approval face has an editable brief, the fixed AI disclosure, Dial and Cancel', JSON.stringify(a).slice(0, 400));
+  ok(l.btns.includes('Hang up') && l.btns.some(b => /Take over/.test(b)) && !l.btns.includes('Dial') && l.inputs >= 1, 'calls: the live face has the transcript, a question with options, "tell the agent", Take over and Hang up', JSON.stringify(l).slice(0, 500));
+  ok(!s.btns.includes('Hang up') && !s.btns.includes('Dial') && s.t.length > 40, 'calls: the summary face shows the outcome and no call controls', JSON.stringify(s).slice(0, 400));
+  ok(problems.length === 0, 'calls: approval, live and summary faces at 375/960, light/dark: no overflow, inputs >= 16px, no page errors', '\n   ' + problems.slice(0, 10).join('\n   '));
+  // extra faces other cards declare (pending approvals and the like) get the same measured look
+  const fp = []; let n = 0;
+  for (const k of NEW.filter(k => k !== 'calls' && FIX[k].faces)) for (const face of Object.keys(FIX[k].faces)) for (const [width, dark] of VIEWS) {
+    const p = await open(browser, T.cards[k].card, { width, dark });
+    await stub(p, T.cards[k].id, () => FIX[k].faces[face](now(), E, EVIL));
+    await go(p, 1400); n++;
+    await measure(p, `${k} ${face} ${vtag(width, dark)}`, fp, `${k}-${face}-${vtag(width, dark)}`);
+    await p.context().close();
+  }
+  ok(fp.length === 0, `faces: ${n} more views (pending approvals, running, failed) of the new cards: no overflow, no page errors`, '\n   ' + fp.slice(0, 10).join('\n   '));
 }
 
 async function settings(browser) {
@@ -339,7 +545,7 @@ async function foldAway(browser) {
   const browser = await chromium.launch({ executablePath: T.chromium });
   const only = process.argv[2];
   try {
-    for (const [name, fn] of [['governor', governor], ['fold', foldAway], ['xss', xss], ['layout', layout], ['settings', settings]]) if (!only || only === name) await fn(browser);
+    for (const [name, fn] of [['governor', governor], ['fold', foldAway], ['xss', xss], ['layout', layout], ['settings', settings], ['setup', setupFaces], ['store', store], ['calls', callFaces]]) if (!only || only === name) await fn(browser);
   } catch (e) { failed++; console.log('FAIL (crashed) ' + (e.stack || e)); }
   await browser.close();
   console.log(`\n${failed ? failed + ' FAILED, ' : ''}${passed} passed`);

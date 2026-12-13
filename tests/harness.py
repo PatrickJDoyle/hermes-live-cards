@@ -104,7 +104,10 @@ class Hub:
         self.start()
 
     def env(self):
-        return {**os.environ, "CARDHUB_CONFIG": str(self.cfg_path), "HERMES_HOME": str(self.home), "PYTHONDONTWRITEBYTECODE": "1"}
+        # HOME is a temp dir too: nothing a card app looks for under ~ (sign-ins, ssh config) can come from this machine
+        (self.tmp / "home").mkdir(exist_ok=True)
+        return {**os.environ, "CARDHUB_CONFIG": str(self.cfg_path), "HERMES_HOME": str(self.home), "HOME": str(self.tmp / "home"),
+                "PYTHONDONTWRITEBYTECODE": "1"}
 
     def start(self):
         self.log = open(self.tmp / "hub.log", "a")
@@ -301,3 +304,50 @@ class StubHermes:
     async def h_login(self, req):
         return web.Response(content_type="text/html", text="<!doctype html><title>Sign in</title><form><input id=u name=username type=email>"
                             "<input id=p name=password type=password><button>Go</button></form>")
+
+
+class StubSite:
+    """A throwaway HTTP server standing in for an outside service (a shop page, a deploy API, a voice provider).
+
+    handler(method, path, query, body, headers) -> (status, obj) where obj is a dict/list (sent as JSON), a str or
+    bytes; return None for a 404. Every request is recorded in .calls as (method, path, body, headers).
+    Runs on its own thread and loop; .url is its base URL. Nothing here ever talks to the real internet.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+        self.calls = []
+        self.port = free_port(); self.url = f"http://127.0.0.1:{self.port}"
+        self.loop = asyncio.new_event_loop()
+        self._ready = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True); self.thread.start()
+        self._ready.wait(5)
+
+    def _run(self):
+        asyncio.set_event_loop(self.loop)
+        app = web.Application()
+        app.router.add_route("*", "/{tail:.*}", self._handle)
+        runner = web.AppRunner(app, access_log=None)
+        self.loop.run_until_complete(runner.setup())
+        self.loop.run_until_complete(web.TCPSite(runner, "127.0.0.1", self.port).start())
+        self._ready.set()
+        self.loop.run_forever()
+
+    async def _handle(self, req):
+        raw = await req.read()
+        try:
+            body = json.loads(raw) if raw else None
+        except ValueError:
+            body = raw.decode(errors="replace")
+        self.calls.append((req.method, req.path, body, dict(req.headers)))
+        r = self.handler(req.method, req.path, dict(req.query), body, dict(req.headers))
+        if r is None:
+            return web.json_response({"error": "not found"}, status=404)
+        status, obj = r
+        if isinstance(obj, (dict, list)):
+            return web.json_response(obj, status=status)
+        return web.Response(status=status, body=obj if isinstance(obj, bytes) else str(obj).encode(),
+                            content_type="text/html" if isinstance(obj, str) and obj.lstrip().startswith("<") else "text/plain")
+
+    def close(self):
+        self.loop.call_soon_threadsafe(self.loop.stop)

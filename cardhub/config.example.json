@@ -25,7 +25,12 @@
   "push": true,
   "post_cards": true,
 
+  "_apps": "apps: only takeover needs this (server-side, never from a card). Other cards are switched in the Cards card.",
+  "_secrets": "API tokens live in the Hermes vault (saved through a vault card). Only if your Hermes has no vault: \"secrets\": {\"https://api.example.com\": {\"identifier\": \"\", \"password\": \"<token>\"}}",
+
   "today": {"calendar_command": ""},
   "draft": {"send_command": ""},
-  "takeover": {"browsers": {}}
+  "takeover": {"browsers": {}},
+  "calls": {"provider": "twilio_elevenlabs", "hook_base": ""},
+  "update": {"restart_command": []}
 }

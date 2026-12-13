@@ -2,7 +2,9 @@
 """card.py: drive cardhub from any script or shell. Prints the ::preview line to post in chat.
 (Inside Hermes, prefer the live-cards plugin's tools: show_card, card_job, card_draft, card_vault, ...)
 
-  card.py open today|inbox|routines|library          -> open a dedicated card
+  card.py open today|inbox|routines|library|email|cards|<extra>   -> open a dedicated card
+  card.py cards [--enable APP | --disable APP]       -> every card: tier, on/off, ready or what it needs
+  card.py setup <app> [--set id=value ...] [--check] -> save plain setup values, list what is missing
   card.py run "<prompt>" --title T [--origin other]  -> job card driven by a Hermes background run
   card.py new --title T [--sub S] [--origin other]   -> job card you publish to (prints id + preview)
   card.py emit <id> progress --pct 40 --label "Scanning"
@@ -19,6 +21,10 @@
 
   card.py vault open --origin https://site.example --label "Site login" [--kind login|secret|payment]
   card.py vault wait <id> [--timeout 1900]      -> SAVED handle=... | NOT SAVED (<why>)
+
+  card.py call new --to +15550123 --brief-file PATH [--name "Who"] [--opening "One sentence"]
+  card.py call wait <id> [--timeout 1800]       -> ENDED {json} | CANCELLED | SETUP NEEDED (...) | TIMEOUT
+                                                   (only the user can dial, by tapping Dial in the card)
 
   card.py takeover open [--match "<part of the url>"] [--reason "<what the user must do>"]
   card.py takeover wait [--since N] [--timeout 900]   -> HANDBACK | GIVEUP | TIMEOUT
@@ -73,7 +79,9 @@ def wait_until(cid, check, timeout):
 
 def main():
     a = argparse.ArgumentParser(description="Drive cardhub from a script."); s = a.add_subparsers(dest="cmd", required=True)
-    o = s.add_parser("open"); o.add_argument("what", choices=["today", "inbox", "routines", "library"])
+    o = s.add_parser("open"); o.add_argument("what", help="today, inbox, routines, library, email, cards, or an extra that is switched on")
+    c = s.add_parser("cards"); c.add_argument("--enable"); c.add_argument("--disable")
+    su = s.add_parser("setup"); su.add_argument("app"); su.add_argument("--set", action="append", default=[], metavar="ID=VALUE"); su.add_argument("--check", action="store_true")
     r = s.add_parser("run"); r.add_argument("prompt"); r.add_argument("--title", default="Hermes job"); r.add_argument("--origin", default="app")
     n = s.add_parser("new"); n.add_argument("--title", required=True); n.add_argument("--sub", default=""); n.add_argument("--origin", default="app")
     e = s.add_parser("emit"); e.add_argument("id"); e.add_argument("type"); e.add_argument("text", nargs="?", default="")
@@ -87,7 +95,12 @@ def main():
     dd = d.add_parser("done"); dd.add_argument("id"); dd.add_argument("--message-id"); dd.add_argument("--error")
     v = s.add_parser("vault").add_subparsers(dest="sub", required=True)
     vo = v.add_parser("open"); vo.add_argument("--origin", default=""); vo.add_argument("--label", default=""); vo.add_argument("--kind", default="login")
+    vo.add_argument("--identifier-label", default="")
     vw = v.add_parser("wait"); vw.add_argument("id"); vw.add_argument("--timeout", type=int, default=1900)
+    c = s.add_parser("call").add_subparsers(dest="sub", required=True)
+    cn = c.add_parser("new"); cn.add_argument("--to", required=True); cn.add_argument("--brief-file", required=True); cn.add_argument("--name", default="")
+    cn.add_argument("--opening", default="")
+    cw = c.add_parser("wait"); cw.add_argument("id"); cw.add_argument("--timeout", type=int, default=1800)
     t = s.add_parser("takeover").add_subparsers(dest="sub", required=True)
     to = t.add_parser("open"); to.add_argument("--match", default=""); to.add_argument("--reason", default=""); to.add_argument("--browser", default="")
     tw = t.add_parser("wait"); tw.add_argument("--since", type=int, default=0); tw.add_argument("--timeout", type=int, default=900)
@@ -95,6 +108,18 @@ def main():
 
     if x.cmd == "open":
         preview(call(f"/x/{x.what}/open", {})["card"])
+    elif x.cmd == "cards":      # every card: tier, on/off, ready or what it still needs (never a secret)
+        r = call("/api/cards", {"app": x.enable or x.disable, "on": bool(x.enable)} if (x.enable or x.disable) else None)
+        for c in r["cards"]:
+            missing = [q["label"] for q in c["requires"] if not q["ok"] and not q["optional"]]
+            print(f"{c['tier']:<12}{c['name']:<10}{c['title']:<18}{'off' if not c['enabled'] else 'ready' if not missing else 'needs setup: ' + ', '.join(missing)}")
+    elif x.cmd == "setup":      # plain values only; secrets go through `card.py vault open`
+        vals = dict(v.split("=", 1) for v in x.set)
+        r = call(f"/api/setup/{x.app}", {**({"values": vals} if vals else {}), "verify": x.check})
+        for q in r["requires"]:
+            mark = "ok " if q["ok"] and q.get("verified", True) else "-- "
+            print(f"{mark}{q['label']}{' (optional)' if q['optional'] else ''}" + (f": {q.get('detail') or q.get('how')}" if mark == "-- " or q.get("detail") else ""))
+        print("READY" if r["ready"] else "NEEDS SETUP"); sys.exit(0 if r["ready"] else 1)
     elif x.cmd == "run":
         r = call("/api/run", {"prompt": x.prompt, "title": x.title, "origin": x.origin}); print(r["id"]); preview(r["card"])
     elif x.cmd == "new":
@@ -133,7 +158,8 @@ def main():
             print(r or "TIMEOUT (still a draft)"); sys.exit(0 if r else 1)
     elif x.cmd == "vault":
         if x.sub == "open":
-            r = call("/x/vault/open", {"kind": x.kind, "origin": x.origin, "label": x.label}); print(r["id"]); preview(r["card"])
+            r = call("/x/vault/open", {"kind": x.kind, "origin": x.origin, "label": x.label,
+                                       **({"identifier_label": x.identifier_label} if x.identifier_label else {})}); print(r["id"]); preview(r["card"])
         else:
             def chk(st):
                 if st.get("phase") == "saved":
@@ -142,6 +168,31 @@ def main():
                     return f"NOT SAVED ({st['phase']})"
             r = wait_until(x.id, chk, x.timeout)
             print(r or "NOT SAVED (timeout)"); sys.exit(0 if r and r.startswith("SAVED") else 1)
+    elif x.cmd == "call":
+        if x.sub == "new":
+            r = call("/x/calls/new", {"to": x.to, "name": x.name, "brief": open(x.brief_file).read(), "opening": x.opening})
+            print(r["id"])
+            if r.get("setup_needed"):
+                print("SETUP NEEDED (" + "; ".join(r["setup_needed"]) + ")")
+            preview(r["card"])
+        else:
+            end, n = time.time() + x.timeout, 0
+            while True:
+                d = call(f"/k/{x.id}?since=0")
+                st, setup = d.get("state") or {}, d.get("setup") or {}
+                if not st and setup and not setup.get("ready"):
+                    print("SETUP NEEDED (" + "; ".join(i["label"] for i in setup.get("items", []) if not i.get("ok") and not i.get("optional")) + ")"); sys.exit(1)
+                if st.get("status") == "cancelled":
+                    print("CANCELLED"); return
+                if st.get("status") in ("ended", "failed"):
+                    print("ENDED " + json.dumps({"outcome": st.get("outcome") or st["status"], "summary": st.get("summary") or "", "duration": st.get("duration") or 0,
+                                                 "note": st.get("note") or "",
+                                                 "transcript": [{"who": e.get("who"), "text": e.get("text")} for e in d.get("events", []) if e.get("kind") == "say"]}))
+                    return
+                left = end - time.time()
+                if left <= 0:
+                    print("TIMEOUT (" + ("not dialled yet" if st.get("status") == "draft" else "still in progress") + ")"); sys.exit(1)
+                n = call(f"/api/wait/{x.id}?since={n}&timeout={int(max(1, min(25, left)))}").get("n", n)
     elif x.cmd == "takeover":
         if x.sub == "open":
             r = call("/x/takeover/open", {"match": x.match, "reason": x.reason, **({"browser": x.browser} if x.browser else {})})

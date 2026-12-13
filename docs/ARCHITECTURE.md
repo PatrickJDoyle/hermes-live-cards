@@ -10,8 +10,8 @@
  │  └──────────┬──────────┘  │                  │            ▼                                  │
  └─────────────┼─────────────┘                  │  cardhub (127.0.0.1:<port>, own user, 0600)  │
                │ HTTPS over your tailnet        │   card store · /v1/runs bridge · settings    │
-               └───────────────────────────────►│   apps: today inbox routines library draft   │
-                 scoped card token              │         vault takeover                        │
+               └───────────────────────────────►│   apps in three tiers (core / recommended /  │
+                 scoped card token              │   extra) · requirements · secrets via vault  │
                                                 └──────────────────────────────────────────────┘
 ```
 
@@ -19,7 +19,7 @@
 
 | Piece | Where | Why |
 |---|---|---|
-| `show_card`, `card_job`, `card_wait`, `card_run`, `card_draft`, `card_vault`, `card_takeover` | plugin (`register_tool`) | The agent calls a tool instead of remembering shell or curl recipes. No key is ever in a prompt: the plugin reads the admin key from `config.json` itself. |
+| `show_card`, `card_job`, `card_wait`, `card_run`, `card_draft`, `card_call`, `card_vault`, `card_setup`, `card_do`, `card_takeover` | plugin (`register_tool`) | The agent calls a tool instead of remembering shell or curl recipes. No key is ever in a prompt: the plugin reads the admin key from `config.json` itself. |
 | Cards sent outside a turn (job finished, daily card) | plugin (`ctx.post_card`) | A card is posted into the chat with no model turn and no throwaway push session. Needs the `conversation.cards` capability; if Hermes refuses, the hub falls back to a phone push. |
 | Phone pushes for failures and approvals | hub (`hermes send -t push`) | These must reach a locked phone, so they stay real pushes. |
 | Answering Hermes' approvals from a card | plugin (`register_approval_transport("live-cards")`) | Hermes hands the redacted request to the transport; the plugin turns it into a card + inbox item and returns your tap. Inactive until you select it in Hermes' config. |
@@ -56,8 +56,57 @@ own inline bridge into the page.
 runs as the owner of the Hermes home with `NoNewPrivileges`, `PrivateTmp`, `ProtectSystem=full` and friends. If your
 Hermes home belongs to root the service has to be root as well (it needs Hermes' files); the installer says so.
 
-**Never in a card:** turning takeover on, keys, ports, app loading. The settings store only accepts ids the card's
-schema declares, and schema ids that look like security settings are dropped at load.
+**Never in a card:** turning takeover on, keys, ports, extra app folders. The settings store only accepts ids the
+card's schema declares, and schema ids that look like security settings are dropped at load.
+
+**Approvals need a tap.** Actions an app lists in `TAP_ONLY` (dial a call, buy, roll back a deploy, run a server fix,
+update Hermes) are refused unless the request carries that card's own token. The admin key alone gets a 403, so the
+agent and the plugin, which hold the admin key, cannot approve what they asked for. The Needs-you inbox presses those
+buttons with the owning card's token, exactly as before.
+
+**Secrets.** Cards that talk to an outside API read its token from the Hermes vault at the moment of use
+(`hub.get_secret(origin)`), looked up by site origin, so a token can only be sent to the site it was saved for. Tokens
+are saved through a vault card and never appear in a card file, a poll, `data/`, or the log. What guided setup stores
+in `data/setup.json` is plain values only (ids, phone numbers, repo names); ids that look like a key, a password or a
+command are refused, and anything the hub would execute (a calendar command, an update command, a service URL that a
+fixed-origin token is sent to) can only be set in `config.json` on the server.
+
+**The one unauthenticated route besides `/health`: `POST /hook/<app>/…`.** It exists so an outside service can call
+back (the Calls card uses it for mid-call questions when the owner publishes that path). The hub applies no
+credential to it; the app must check a per-call HMAC token itself, and it is unreachable unless the owner publishes
+it. Nothing else is ever published beyond the tailnet.
+
+## Tiers, the card store, and "not set up yet"
+
+- **Tiers.** Every app has one: *core* (always on), *recommended* (on at install), *extra* (off until switched on).
+  The Cards card lists each card with a one-line description, what it still needs, and a switch. A switch writes
+  `data/apps.json` and loads or unloads that one app in the running service: its kinds, routes, hooks and background
+  tasks. No restart. Apps that are off are still imported (never started), so the store can show what they need.
+- **Why a card may flip that switch:** every outside-world action a card can take already has its own tap-only
+  approval. **Takeover is the exception:** it hands over a logged-in browser, so it is switched only in `config.json`
+  on the server, is not imported while off, is never listed in the store, and both the store and the admin API refuse
+  to switch it.
+- **Requirements.** An app declares `REQUIRES = [{id, label, why, how, check}]`. Checks are cheap and local (is a
+  token saved, is an id configured) and run on polls; a real round trip (`verify`) runs only on request. While a
+  required item is missing the hub does not call the app's `state()` at all: the poll carries the checklist and the
+  shared runtime draws the **Set up** face, with a tick or cross and one sentence of "why" per item.
+- **"Set this up with Hermes"** sends one hidden turn through `window.hermes.send` naming the card and what is
+  missing. The agent reads that card's section of `skill/references/setup.md`, walks the user through it one step at
+  a time, saves plain values with `card_setup`, and opens a vault card for anything secret.
+- **Optional parts degrade per section.** An optional requirement names a section; the runtime replaces that
+  `data-sec` block with a one-line hint and the rest of the card keeps working.
+- **A card whose app was switched off** says so and points at the Cards card.
+
+## Calls
+
+A call card has three faces: approval (number, the fixed opening line, an editable brief, Dial and Cancel), live
+(status, transcript, question, "tell the agent", Take over, Hang up) and summary. Dial is tap-only.
+
+Voice providers sit behind `voice.VoiceAdapter` (`start`, `follow`, `tell`, `answer`, `hangup`, `takeover`, `caps`).
+The first one, `twilio_elevenlabs`, asks ElevenLabs to place the call over the user's Twilio number, follows the
+conversation, ends it through Twilio, and takes it over by redirecting the live call to the owner's own phone.
+The opening sentence ("an AI assistant calling on behalf of …") and the rules in the system prompt are added by the
+hub, not by the brief, and the adapter refuses to dial when the agent's settings would not let it set them.
 
 ## Header and settings
 

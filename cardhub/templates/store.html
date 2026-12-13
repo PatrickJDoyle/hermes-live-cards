@@ -1,0 +1,61 @@
+<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<!--GLASS-->
+<style>
+.wrap{max-width:520px}
+.sec{margin-top:14px}
+.sec:first-of-type{margin-top:8px}
+.sh{display:flex;align-items:baseline;gap:8px;margin:0 2px 7px}
+.sh b{font-size:12px;font-weight:750;color:var(--mu);letter-spacing:.03em;text-transform:uppercase}
+.sh span{font-size:11.5px;color:var(--mu)}
+.list{background:var(--g-fill-strong);border-radius:var(--r-lg);overflow:hidden;box-shadow:inset 0 1px 0 var(--g-edge),inset 0 -1px 0 var(--g-edge-lo)}
+.it{border-top:1px solid var(--g-edge-lo)}.it:first-child{border-top:0}
+.row{display:flex;gap:10px;align-items:center;padding:var(--g-rowpad) 12px;min-height:56px;cursor:pointer}
+.ic{flex:0 0 auto;width:34px;height:34px;border-radius:10px;display:grid;place-items:center;font-size:17px;background:var(--g-tint)}
+.tx{flex:1;min-width:0}
+.t1{display:flex;align-items:center;gap:6px;min-width:0}
+.t1 b{font-size:14.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.t2{font-size:12px;color:var(--mu);line-height:1.35;margin-top:1px;overflow-wrap:anywhere}
+.st{flex:0 0 auto;font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:999px;white-space:nowrap}
+.st.ok{color:#1f9a47;background:color-mix(in srgb,var(--green) 16%,transparent)}
+.st.todo{color:#c77700;background:color-mix(in srgb,var(--orange) 18%,transparent)}
+.st.off{color:var(--mu);background:var(--g-tint)}
+.lock{flex:0 0 auto;font-size:11px;font-weight:650;color:var(--mu);white-space:nowrap}
+.more{padding:0 12px 12px 56px;display:flex;flex-direction:column;gap:9px}
+.more .g-su-list{background:var(--g-tint)}
+.btns{display:flex;gap:7px;flex-wrap:wrap}
+.err{color:var(--red);font-size:12px;margin-top:8px}
+.hide{display:none!important}
+@media (max-width:340px){.more{padding-left:12px}}
+</style></head><body><div class="wrap g-stage"><div class="glass g-card g-in">
+<div class=g-sub id=cnt>Loading…</div>
+<div id=secs></div>
+<div class=err id=err></div>
+</div></div>
+<!--GLASSJS-->
+<script>
+const {esc,$}=G;let S=null,open={},busy=false;
+const TIERS=[['core','Core','always on'],['recommended','Recommended','on at install'],['extra','Extras','off until you switch them on']];
+const by=n=>(S&&S.cards||[]).find(c=>c.name===n);
+G.on('click','[data-tog]',async(el,e)=>{e.stopPropagation();const c=by(el.dataset.tog);if(!c||busy)return;busy=true;$('err').textContent='';
+ const on=!c.enabled;c.enabled=on;render();      // optimistic; the next poll is the truth
+ try{await G.post('toggle',{app:c.name,on:on},{quiet:true});if(on&&!c.ready)open[c.name]=1}catch(x){c.enabled=!on;$('err').textContent=x.message}
+ busy=false;G.refresh(true)});
+G.on('click','[data-row]',el=>{const n=el.dataset.row;open[n]=open[n]?0:1;render()});
+G.on('click','[data-su]',el=>{const c=by(el.dataset.su);if(c)G.askSetup({app:c.name,title:c.title,items:c.requires})});
+function cardHtml(c){const miss=c.requires.filter(r=>!r.ok&&!r.optional).length,opt=c.requires.filter(r=>!r.ok&&r.optional).length;
+ const st=!c.enabled?'<span class="st off">Off</span>':miss?'<span class="st todo">Needs setup</span>':'<span class="st ok">Ready</span>';
+ const ctl=c.locked?'<span class=lock>Always on</span>':'<button type=button role=switch aria-checked="'+c.enabled+'" aria-label="'+esc(c.title)+'" class="g-sw'+(c.enabled?' on':'')+'" data-tog="'+esc(c.name)+'"></button>';
+ let more='';
+ if(open[c.name]){more='<div class=more>'+(c.requires.length?G.setupList(c.requires):'<div class=g-sub>Needs nothing else. It works as soon as it is on.</div>')+'<div class=btns>'+
+   (miss||opt?'<button type=button class="g-btn sm tint" data-su="'+esc(c.name)+'">Set this up with Hermes</button>':'')+
+   (c.enabled&&c.open?'<button type=button class="g-btn sm" data-say="show the '+esc(c.name)+' card">Open</button>':'')+'</div></div>'}
+ return '<div class=it data-k="'+esc(c.name)+'"><div class=row data-row="'+esc(c.name)+'"><span class=ic>'+esc(c.icon)+'</span><div class=tx><div class=t1><b>'+esc(c.title)+'</b>'+st+'</div>'+
+  '<div class=t2>'+esc(c.blurb)+'</div></div>'+ctl+'</div>'+more+'</div>'}
+function render(){if(!S)return;const cards=S.cards||[];
+ const todo=cards.filter(c=>c.enabled&&!c.ready).length,on=cards.filter(c=>c.enabled).length;
+ $('cnt').textContent=on+' of '+cards.length+' cards on'+(todo?' · '+todo+' need'+(todo===1?'s':'')+' setup':'');
+ G.patch($('secs'),TIERS.map(t=>{let L=cards.filter(c=>c.tier===t[0]);if(G.set.show_ready===false)L=L.filter(c=>!c.enabled||!c.ready||open[c.name]);
+  return L.length?'<div class=sec data-sec="'+t[0]+'"><div class=sh><b>'+t[1]+'</b><span>'+t[2]+'</span></div><div class=list>'+L.map(cardHtml).join('')+'</div></div>':''}).join(''))}
+G.onSettings(render);
+G.live({interval:2500,onData(d,st){if(st&&!busy){S=st;render()}}});
+</script></body></html>

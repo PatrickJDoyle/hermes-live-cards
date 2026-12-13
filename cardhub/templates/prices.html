@@ -1,0 +1,102 @@
+<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<!--GLASS-->
+<style>
+.wrap{max-width:520px}
+.top{display:flex;align-items:center;gap:8px}
+.top .g-sub{flex:1;min-width:0}
+.add{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
+.add #url{flex:1 1 100%}
+.add #tgt{flex:1 1 90px;min-width:0}
+.add .g-btn{flex:0 0 auto}
+.list{margin-top:12px;background:var(--g-fill-strong);border-radius:var(--r-lg);overflow:hidden;box-shadow:inset 0 1px 0 var(--g-edge),inset 0 -1px 0 var(--g-edge-lo)}
+.it{border-top:1px solid var(--g-edge-lo)}.it:first-child{border-top:0}
+.row{display:flex;gap:10px;align-items:center;padding:var(--g-rowpad) 12px;min-height:54px;cursor:pointer}
+.tx{flex:1;min-width:0}
+.t1{font-size:14px;font-weight:650;line-height:1.3;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.t2{font-size:11.5px;color:var(--mu);margin-top:2px;overflow-wrap:anywhere}
+.t2.bad{color:var(--red)}
+.pr{flex:0 0 auto;text-align:right;max-width:46%}
+.pr b{display:block;font-size:15px;font-weight:750;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pr small{display:block;font-size:11px;color:var(--mu);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dr{display:inline-block;font-size:10.5px;font-weight:750;padding:2px 7px;border-radius:999px;color:#1f9a47;background:color-mix(in srgb,var(--green) 18%,transparent);margin-top:2px;white-space:nowrap}
+.more{padding:0 12px 12px;display:flex;flex-direction:column;gap:9px}
+.spark{width:100%;height:34px;display:block}
+.spark polyline{fill:none;stroke:var(--blue);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+.facts{display:flex;gap:6px;flex-wrap:wrap}
+.tg{display:flex;gap:6px;align-items:center}
+.tg input{flex:1;min-width:0}
+.btns{display:flex;gap:7px;flex-wrap:wrap}
+.empty{font-size:12.5px;color:var(--mu);padding:16px 12px;text-align:center}
+.note{font-size:12.5px;color:var(--mu);margin-top:10px;overflow-wrap:anywhere}
+.err{color:var(--red);font-size:12px;margin-top:8px;overflow-wrap:anywhere}
+.hide{display:none!important}
+</style></head><body><div class="wrap g-stage"><div class="glass g-card g-in">
+<div class=top><div class=g-sub id=cnt>Loading…</div><button type=button class="g-btn sm ghost" data-a=refresh id=bRef aria-label="Check prices now">↻</button></div>
+<div class=add data-sec=add>
+ <input id=url class=g-input placeholder="Paste a product page link" autocomplete=off autocapitalize=off autocorrect=off spellcheck=false inputmode=url enterkeyhint=done>
+ <input id=tgt class=g-input placeholder="Target price (optional)" autocomplete=off inputmode=decimal enterkeyhint=done>
+ <button type=button class="g-btn sm tint" data-a=add id=bAdd>Watch</button>
+</div>
+<div data-sec=list><div class=list id=list></div></div>
+<div data-sec=buy><div id=need></div></div>
+<div class="note hide" id=note></div>
+<div class=err id=err></div>
+</div></div>
+<!--GLASSJS-->
+<script>
+const {esc,$}=G;let S=null,open={},busy=false;
+const by=id=>(S&&S.items||[]).find(i=>i.id===id);
+function money(n,cur){if(n==null)return '–';n=+n;
+ try{if(/^[A-Z]{3}$/.test(cur||''))return new Intl.NumberFormat(undefined,{style:'currency',currency:cur}).format(n)}catch(e){}
+ return n.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})+(cur?' '+cur:'')}
+function ago(ts){if(!ts)return 'not checked yet';const s=Math.max(0,Date.now()/1000-ts);
+ return 'checked '+(s<90?'just now':s<3600?Math.round(s/60)+'m ago':s<86400?Math.round(s/3600)+'h ago':Math.round(s/86400)+'d ago')}
+function err(m){$('err').textContent=m||''}
+async function go(a,b,o){if(busy)return null;busy=true;err('');let t=null;try{t=await G.post(a,b||{},{quiet:true})}catch(e){err(e.message)}busy=false;G.refresh(true);return t}
+async function add(){const u=$('url').value.trim();if(!u){err('Paste the product page\'s link first.');return}
+ $('bAdd').disabled=true;$('bAdd').textContent='Reading…';
+ const t=await go('add',{url:u,target:$('tgt').value.trim()});
+ $('bAdd').disabled=false;$('bAdd').textContent='Watch';
+ if(t!=null){$('url').value='';$('tgt').value='';if(/^already/.test(t))G.toast('Already watching that')}}
+G.on('click','[data-a]',async el=>{const a=el.dataset.a,id=el.dataset.id;
+ if(a==='add')add();
+ else if(a==='refresh'){el.disabled=true;await go('refresh');el.disabled=false}
+ else if(a==='remove'){delete open[id];go('remove',{id})}
+ else if(a==='buy')go('buy',{id});
+ else if(a==='seen')go('seen',{id});
+ else if(a==='target'){const i=document.querySelector('input[data-tg="'+id+'"]');if(i){i.blur();go('set_target',{id,target:i.value.trim()})}}
+ else if(a==='approve_buy')go('approve_buy',{id});
+ else if(a==='cancel_buy')go('cancel_buy')});
+G.on('click','[data-row]',el=>{const id=el.dataset.row;open[id]=open[id]?0:1;render(true)});
+G.on('keydown','#url,#tgt',(el,e)=>{if(e.key==='Enter'){e.preventDefault();add()}});
+function spark(a){if(!a||a.length<2)return '';const lo=Math.min(...a),hi=Math.max(...a),sp=hi-lo||1;
+ return '<svg class=spark viewBox="0 0 100 30" preserveAspectRatio="none"><polyline points="'+a.map((v,i)=>(i/(a.length-1)*100).toFixed(1)+','+(27-(v-lo)/sp*24).toFixed(1)).join(' ')+'"/></svg>'}
+function dropPct(i){return i.drop&&i.drop.from?Math.round((i.drop.from-i.drop.to)/i.drop.from*100):0}
+function itemHtml(i){const d=i.drop,pct=dropPct(i);
+ const sub=i.error?'<div class="t2 bad">'+esc(i.error)+'</div>':'<div class=t2>'+esc(i.host)+' · '+esc(ago(i.checked))+(i.buying?' · buying':'')+'</div>';
+ const pr='<div class=pr><b>'+esc(money(i.price,i.currency))+'</b>'+(i.target!=null?'<small>target '+esc(money(i.target,i.currency))+'</small>':'')+
+  (d?'<span class=dr>'+(d.why==='target'?'at target':'↓ '+(pct?pct+'%':'drop'))+'</span>':'')+'</div>';
+ let more='';
+ if(open[i.id]){more='<div class=more>'+spark(i.spark)+'<div class=facts>'+
+   (i.low!=null?'<span class=g-chip>lowest '+esc(money(i.low,i.currency))+'</span>':'')+(i.prev!=null?'<span class=g-chip>before '+esc(money(i.prev,i.currency))+'</span>':'')+'</div>'+
+   '<div class=tg><input class=g-input data-tg="'+esc(i.id)+'" inputmode=decimal autocomplete=off placeholder="Target price" value="'+esc(i.target!=null?i.target:'')+'"><button type=button class="g-btn sm" data-a=target data-id="'+esc(i.id)+'">Set</button></div>'+
+   '<div class=btns>'+(S.can_buy&&i.price!=null&&!S.pending?'<button type=button class="g-btn sm tint" data-a=buy data-id="'+esc(i.id)+'">Buy…</button>':'')+
+   (d?'<button type=button class="g-btn sm" data-a=seen data-id="'+esc(i.id)+'">Got it</button>':'')+
+   '<button type=button class="g-btn sm ghost" data-a=remove data-id="'+esc(i.id)+'">Stop watching</button></div></div>'}
+ return '<div class=it data-k="'+esc(i.id)+'"><div class=row data-row="'+esc(i.id)+'"><div class=tx><div class=t1>'+esc(i.title)+'</div>'+sub+'</div>'+pr+'</div>'+more+'</div>'}
+function render(force){if(!S)return;let L=(S.items||[]).slice();
+ if(G.set.sort==='name')L.sort((a,b)=>String(a.title).localeCompare(String(b.title)));
+ else if(G.set.sort==='drop')L.sort((a,b)=>dropPct(b)-dropPct(a));
+ const dr=L.filter(i=>i.drop).length;
+ $('cnt').textContent=L.length?L.length+' item'+(L.length===1?'':'s')+' watched'+(dr?' · '+dr+' drop'+(dr===1?'':'s'):''):'Nothing watched yet';
+ const typing=$('list').contains(document.activeElement)&&document.activeElement.tagName==='INPUT';
+ if(!typing||force)G.patch($('list'),L.length?L.map(itemHtml).join(''):'<div class=empty>Paste a product page link above. You get a push when its price drops.</div>');
+ const p=S.pending;
+ G.patch($('need'),p?'<div class=g-need><div class=h>Needs your OK</div><div class=q>Buy '+esc(p.title)+' for '+esc(money(p.price,p.currency))+' from '+esc(p.host)+'?</div>'+
+  '<div class=d>Hermes buys one, only if the total at checkout is no more than this, and pays with a card from your vault. Nothing is bought until you approve.</div>'+
+  '<div class=acts><button type=button class="g-btn sm" data-a=cancel_buy>Cancel</button><button type=button class="g-btn sm green" data-a=approve_buy data-id="'+esc(p.id)+'">Approve</button></div></div>':'');
+ $('note').textContent=S.note||'';$('note').classList.toggle('hide',!S.note||!!p)}
+G.onSettings(()=>render());
+G.every(60000,()=>render());
+G.live({interval:2500,onData(d,st){if(st){S=st;render()}},floor:()=>!!(S&&S.pending)});
+</script></body></html>

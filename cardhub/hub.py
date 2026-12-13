@@ -5,6 +5,10 @@ Core: card store (cards/<id>/{meta.json,events.jsonl}, cached in memory), delta 
 the /v1/runs bridge (job cards with steps, Stop, steer, approval, clarify), per-card settings, push
 policy, and the app loader. Apps (apps/*.py, plus extra `app_dirs` from config) add a card kind each.
 
+Every app has a tier (core: always on; recommended: on at install; extra: off until switched on in the
+Cards card) and may declare REQUIRES: what it needs before it can work. A card whose requirements are
+missing gets a "Set up" face from the shared runtime instead of an error.
+
 Auth (every route except GET /health and OPTIONS):
   card token  X-Card-Token = HMAC(card_secret, card id). Baked into that one card's HTML. It only
               opens /k/<that id>, /k/<that id>/act/* and the /x/<app>/ paths the owning app lists in
@@ -20,7 +24,7 @@ import sqlite3, sys, time, uuid
 from pathlib import Path
 from aiohttp import web, ClientSession, ClientTimeout
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 H = Path(__file__).resolve().parent
 CFG_PATH = Path(os.environ.get("CARDHUB_CONFIG") or (H / "config.json"))
 CFG = json.load(open(CFG_PATH))
@@ -47,14 +51,35 @@ OWNER = CFG.get("owner_name") or "The user"
 HERMES = CFG.get("hermes_bin") or shutil.which("hermes") or "hermes"
 AUTH = {"Authorization": f"Bearer {API_KEY}"}
 STATE_DB = HERMES_HOME / "state.db"
-OFF_BY_DEFAULT = {"takeover"}   # risky apps ship disabled; enable with config "apps": {"takeover": true}
+SERVER_ONLY = {"takeover"}      # switched only in config.json on the server ("apps": {"takeover": true}); never in the Cards card
+TIER_ON = {"core": True, "recommended": True, "extra": False}    # what a tier does until the user says otherwise
 BOOT = True                     # True until the first startup() pass has run (apps: don't "recover" on a hot reload)
 TERMINAL = ("done", "completed", "failed", "cancelled", "interrupted", "expired")
 _HTTP = None                    # the one shared ClientSession (see http())
 
 
-def app_enabled(name):
-    return bool((CFG.get("apps") or {}).get(name, name not in OFF_BY_DEFAULT))
+def app_tier(mod):
+    """core | recommended | extra. An app that doesn't say (your own, from app_dirs) counts as recommended: on."""
+    t = getattr(mod, "TIER", "recommended")
+    return t if t in TIER_ON else "recommended"
+
+
+def app_enabled(name, mod=None):
+    """Is this app on? Server-only apps: config.json alone. Core: on (config can still pin one off).
+    Everything else: the Cards card's toggle, else config "apps", else the tier's default."""
+    cfg = CFG.get("apps") or {}
+    if name in SERVER_ONLY:
+        return bool(cfg.get(name, False))
+    tier = app_tier(mod) if mod is not None else "recommended"
+    if tier != "core" and name in _TOGGLES:
+        return bool(_TOGGLES[name])
+    return bool(cfg.get(name, TIER_ON[tier]))
+
+
+def conf(app):
+    """An app's own options: config.json "<app>": {...}, overlaid by what guided setup saved (data/setup.json)."""
+    base = CFG.get(app)
+    return {**(base if isinstance(base, dict) else {}), **(_SETUP.get(app) or {})}
 
 
 def data_dir(app):
@@ -114,6 +139,22 @@ def write_private(path, text):
         except OSError:
             pass
         raise
+
+
+# ---------------- small stores: card toggles and guided-setup values ----------------
+APPS_FILE = DATA / "apps.json"       # {app: bool}: toggles from the Cards card
+SETUP_FILE = DATA / "setup.json"     # {app: {id: value}}: non-secret values saved by guided setup
+_TOGGLES = {}
+_SETUP = {}
+
+
+def _load_json(path, into):
+    try:
+        d = json.load(open(path))
+        if isinstance(d, dict):
+            into.clear(); into.update(d)
+    except Exception:
+        pass
 
 
 # ---------------- auth ----------------
@@ -250,8 +291,7 @@ def load_store():
 
 
 TPL_DIRS = [TPL]   # plus <app_dir>/templates for each configured app dir (see load_apps)
-ICONS = {"job": "⚙️", "run": "⚙️", "prompt": "✋", "today": "☀️", "inbox": "✋", "routines": "⏱", "library": "📁",
-         "draft": "✉️", "vault": "🔒", "takeover": "🖥"}
+ICONS = {"job": "⚙️", "run": "⚙️", "prompt": "✋"}      # cards with no owning app; apps declare their own ICON
 
 
 def find_template(template):
@@ -285,6 +325,7 @@ def write_card(cid, template, out_name=None, extra=None):
     html = find_template(template).read_text()
     kind = m.get("kind") or template.rsplit(".", 1)[0]
     mod = APPS.get(kind)
+    mod = mod or off_kind(kind)
     boot = {"base": BASE, "id": cid, "tok": card_token(cid), "kind": kind, "title": m.get("title") or kind.title(),
             "icon": getattr(mod, "ICON", None) or ICONS.get(kind, "◻️"), **(extra or {})}
     head = f'<meta http-equiv="Content-Security-Policy" content="{csp()}">'
@@ -885,21 +926,31 @@ async def reconcile_runs():
         log("reconciled", cid, st, d.get("status"))
 
 
+async def run_job(prompt, title, origin="app"):
+    """Start a Hermes background run that drives its own job card. Returns (cid, card path, run id); raises if the
+    run can't start (the card is then marked failed). Apps use this after an approval ("buy it", "fix it")."""
+    cid, card = new_card("run", str(title)[:200], origin=origin, prompt=str(prompt)[:4000])
+    emit(cid, "system", "Starting…")
+
+    async def done(st, out): await job_done(cid, st, out)
+    try:
+        rid = await start_run(prompt, run_event_to_card(cid), done, idem=cid)
+    except Exception as e:
+        upd(cid, phase="failed", ended=time.time(), error=f"Couldn't start the run: {e}"[:300])
+        raise
+    upd(cid, run_id=rid, started=time.time())
+    return cid, card, rid
+
+
 async def h_api_run(req):
     """POST /api/run {prompt, title, origin} -> job card driven by a Hermes run. Admin only."""
     b = await req.json()
     if not API_KEY:
         return web.Response(status=503, text="Job cards need the Hermes API server: set api_key (API_SERVER_KEY) in cardhub config.json")
-    cid, card = new_card("run", b.get("title") or "Hermes job", origin=b.get("origin", "app"), prompt=str(b["prompt"])[:4000])
-    emit(cid, "system", "Starting…")
-
-    async def done(st, out): await job_done(cid, st, out)
     try:
-        rid = await start_run(b["prompt"], run_event_to_card(cid), done, idem=cid)
+        cid, card, rid = await run_job(str(b["prompt"]), b.get("title") or "Hermes job", origin=b.get("origin", "app"))
     except Exception as e:
-        upd(cid, phase="failed", ended=time.time(), error=f"Couldn't start the run: {e}"[:300])
         return web.Response(status=502, text=f"run start failed: {e}"[:300])
-    upd(cid, run_id=rid, started=time.time())
     return web.json_response({"id": cid, "card": card, "run_id": rid})
 
 
@@ -1016,9 +1067,13 @@ async def act_generic(cid, action, b):
 
 
 # ---------------- apps ----------------
-APPS = {}     # kind -> module with state(cid, m) and act(cid, action, body) coroutines
-MODS = {}     # app name -> module (for /x/<name>/... routing, hooks and hot reload)
+APPS = {}     # kind -> module with state(cid, m) and act(cid, action, body) coroutines (enabled apps only)
+MODS = {}     # app name -> module, enabled apps only (for /x/<name>/... routing, hooks and hot reload)
+CATALOG = {}  # app name -> module, every app that can be listed in the Cards card, enabled or not
 FAILED = {}   # app name -> why it didn't load (shown to admins in /health)
+TIER_ORDER = {"core": 0, "recommended": 1, "extra": 2}
+JOB_ENTRY = {"name": "job", "title": "Job card", "icon": "⚙️", "tier": "core", "enabled": True, "locked": True, "open": False,
+             "blurb": "Live progress for long tasks, with Stop, steer and approvals."}
 
 
 def app_dirs():
@@ -1043,8 +1098,18 @@ def _import_app(base, name):
     return mod
 
 
+def _unregister(name):
+    mod = MODS.pop(name, None)
+    for kind in [k for k, m in APPS.items() if m is mod or getattr(m, "__cardhub_name__", None) == name]:
+        APPS.pop(kind, None)
+
+
 def load_apps(only=None):
-    """Import (or re-import) apps. One broken app never stops the others, or the hub."""
+    """Import (or re-import) apps. One broken app never stops the others, or the hub.
+
+    Every app is imported so the Cards card can list it and check what it needs, but only enabled apps are
+    registered (kinds, routes, hooks, startup). So an app's top-level code must have no side effects: do the
+    work in startup(). A server-only app that is off (takeover) is not even imported."""
     sys.modules.setdefault("hub", sys.modules[__name__])
     if str(H) not in sys.path:
         sys.path.insert(0, str(H))
@@ -1053,12 +1118,12 @@ def load_apps(only=None):
         if base != H and base / "templates" not in TPL_DIRS:
             TPL_DIRS.append(base / "templates")
         for mi in pkgutil.iter_modules([str(base / "apps")]):
-            if only and mi.name != only:
+            if mi.name.startswith("_") or (only and mi.name != only):
                 continue
-            if not app_enabled(mi.name):
+            if mi.name in SERVER_ONLY and not app_enabled(mi.name):
                 log("app disabled by config:", mi.name)
                 continue
-            if mi.name in MODS and getattr(MODS[mi.name], "__cardhub_base__", H) != base:
+            if mi.name in CATALOG and getattr(CATALOG[mi.name], "__cardhub_base__", H) != base:
                 log("app name clash, keeping the first:", mi.name, "skipping", base)
                 continue
             try:
@@ -1069,13 +1134,237 @@ def load_apps(only=None):
                     raise
                 continue
             FAILED.pop(mi.name, None)
-            mod.__cardhub_base__ = base
+            mod.__cardhub_base__ = base; mod.__cardhub_name__ = mi.name
+            CATALOG[mi.name] = mod
+            _unregister(mi.name)
+            if not app_enabled(mi.name, mod):
+                log("app off:", mi.name, f"({app_tier(mod)})")
+                continue
             MODS[mi.name] = mod
             for kind in getattr(mod, "KINDS", []):
                 APPS[kind] = mod
             loaded.append(mi.name)
             log("app loaded", mi.name, getattr(mod, "KINDS", []))
+    _REQ.clear()
     return loaded
+
+
+def off_kind(kind):
+    """The (switched-off) app that owns this card kind, if any."""
+    for name, mod in CATALOG.items():
+        if name not in MODS and kind in getattr(mod, "KINDS", ()):
+            return mod
+    return None
+
+
+def app_title(mod):
+    return str(getattr(mod, "TITLE", None) or getattr(mod, "__cardhub_name__", "Card").replace("_", " ").title())
+
+
+async def set_app(name, on):
+    """Switch a card app on or off from the Cards card: hot, no restart. Core cards are locked on; server-only
+    apps (takeover) are refused here whoever asks."""
+    mod = CATALOG.get(name)
+    if name in SERVER_ONLY or mod is None:
+        raise web.HTTPForbidden(text="That card can only be switched on the server.")
+    if app_tier(mod) == "core":
+        raise web.HTTPForbidden(text="Core cards are always on.")
+    on = bool(on)
+    was = _TOGGLES.get(name)
+    _TOGGLES[name] = on
+    if on and name not in MODS:
+        try:
+            load_apps(only=name)
+            if name not in MODS:
+                raise RuntimeError("it did not load")
+            if hasattr(MODS[name], "startup"):
+                await MODS[name].startup()
+        except Exception as e:
+            log("enable failed", name, repr(e))
+            _unregister(name)
+            _TOGGLES.pop(name, None) if was is None else _TOGGLES.__setitem__(name, was)
+            raise web.HTTPInternalServerError(text=f"Couldn't switch {app_title(mod)} on. Check the cardhub log.")
+    elif not on and name in MODS:
+        await _stop_app(name)
+        _unregister(name)
+    write_private(APPS_FILE, json.dumps(_TOGGLES, indent=1))
+    log("app", name, "switched", "on" if on else "off")
+    changed()
+
+
+def changed():
+    """Something every card may show differently changed (a toggle, a requirement): drop caches, wake pollers."""
+    _STATE.clear(); _REQ.clear()
+    for c in list(_WAITERS):
+        _wake(c)
+
+
+# ---------------- requirements: what a card needs before it can work ----------------
+# REQUIRES = [{"id", "label", "check", "how", "why"?, "optional"?, "section"?, "verify"?}]
+#   check     cheap, local, called on polls: () -> bool | (bool, detail), sync or async. Never a network call.
+#   why       one sentence shown on the card's Set up face.     how: how to get it (the setup guide, card_setup).
+#   optional  the card works without it; with "section" the shared runtime swaps that data-sec block for a hint.
+#   verify    optional async () -> (bool, detail): a real round-trip, run only when asked (card_setup check).
+_REQ = {}     # app -> (ts, [status])
+REQ_TTL = 3.0
+
+
+async def requirements(name):
+    mod = CATALOG.get(name)
+    if mod is None or not getattr(mod, "REQUIRES", None):
+        return []
+    hit = _REQ.get(name)
+    if hit and time.time() - hit[0] < REQ_TTL:
+        return hit[1]
+    out = []
+    for r in mod.REQUIRES:
+        ok, detail = False, ""
+        try:
+            v = r["check"]()
+            if inspect.isawaitable(v):
+                v = await v
+            ok, detail = (bool(v[0]), str(v[1] or "")) if isinstance(v, tuple) else (bool(v), "")
+        except Exception as e:
+            log("requirement check error", name, r.get("id"), repr(e)); detail = "check failed"
+        out.append({"id": str(r["id"]), "label": str(r.get("label") or r["id"])[:60], "why": str(r.get("why") or "")[:200],
+                    "how": str(r.get("how") or "")[:600], "ok": ok, "optional": bool(r.get("optional")),
+                    "section": r.get("section"), "detail": detail[:200]})
+    _REQ[name] = (time.time(), out)
+    return out
+
+
+def setup_bundle(name, reqs):
+    """What the card needs to draw its Set up face (or per-section hints). None when nothing is missing."""
+    if all(r["ok"] for r in reqs):
+        return None
+    return {"app": name, "title": app_title(CATALOG[name]), "ready": all(r["ok"] or r["optional"] for r in reqs),
+            "items": [{k: r[k] for k in ("id", "label", "why", "ok", "optional", "section")} for r in reqs]}
+
+
+async def catalog():
+    """Every listable card: tier, blurb, on/off, what it needs. Server-only apps are never listed."""
+    out = [{**JOB_ENTRY, "ready": True, "requires": [
+        {"id": "api", "label": "Hermes API server key", "ok": bool(API_KEY), "optional": True, "section": None,
+         "why": "Lets Hermes hand a whole task to a background run that drives its own card."}]}]
+    for name, mod in CATALOG.items():
+        if name in SERVER_ONLY:
+            continue
+        reqs = await requirements(name)
+        tier = app_tier(mod)
+        out.append({"name": name, "title": app_title(mod), "icon": getattr(mod, "ICON", "◻️"), "tier": tier,
+                    "blurb": str(getattr(mod, "BLURB", ""))[:160], "enabled": name in MODS, "locked": tier == "core",
+                    "open": bool(getattr(mod, "OPEN", hasattr(mod, "CID"))), "ready": all(r["ok"] or r["optional"] for r in reqs),
+                    "requires": [{k: r[k] for k in ("id", "label", "why", "ok", "optional", "section")} for r in reqs]})
+    out.sort(key=lambda c: (TIER_ORDER[c["tier"]], c["title"].lower()))
+    return out
+
+
+# Guided setup may save plain values an app declares in SETUP = [{"id", "label", "hint"?, "type"?, "pattern"?}].
+# Never secrets (those go through a vault card) and never anything the hub would execute.
+FORBIDDEN_SETUP = re.compile(r"key|token|secret|password|passwd|command|cmd|script|exec", re.I)
+
+
+def setup_save(name, values):
+    mod = CATALOG.get(name)
+    fields = {f["id"]: f for f in (getattr(mod, "SETUP", None) or []) if isinstance(f, dict) and f.get("id")}
+    if mod is None or not fields:
+        raise web.HTTPNotFound(text="that card has nothing to set up this way")
+    store = dict(_SETUP.get(name) or {})
+    for k, v in (values or {}).items():
+        f = fields.get(k)
+        if f is None or FORBIDDEN_SETUP.search(k):
+            raise web.HTTPBadRequest(text=f"'{k}' can't be set here. Secrets go through a vault card; commands and URLs of "
+                                          f"services stay in config.json. Settable: {', '.join(sorted(fields)) or 'nothing'}")
+        if v in (None, "", []):
+            store.pop(k, None); continue
+        t = f.get("type") or "text"
+        if t == "list":
+            v = [str(x).strip()[:300] for x in (v if isinstance(v, list) else str(v).split(",")) if str(x).strip()][:50]
+            bad = [x for x in v if f.get("pattern") and not re.fullmatch(f["pattern"], x)]
+        elif t == "number":
+            try:
+                v = float(v); v = int(v) if v.is_integer() else v
+            except (TypeError, ValueError):
+                raise web.HTTPBadRequest(text=f"'{k}' must be a number")
+            bad = []
+        else:
+            v = str(v).strip()[:500]
+            bad = [v] if f.get("pattern") and not re.fullmatch(f["pattern"], v) else []
+        if bad:
+            raise web.HTTPBadRequest(text=f"'{k}' doesn't look right: {str(bad[0])[:60]!r}. {f.get('hint') or ''}".strip())
+        store[k] = v
+    _SETUP[name] = store
+    write_private(SETUP_FILE, json.dumps(_SETUP, indent=1))
+    changed()
+    return store
+
+
+# ---------------- secrets: only ever from the Hermes vault (or config.json "secrets"), never from a card or chat ----------------
+PY = CFG.get("hermes_python") or sys.executable
+VAULT_IO = str(H / "vault_io.py")
+_VLIST = {"ts": 0.0, "items": []}
+
+
+async def vault_io(cmd, payload=None, timeout=30):
+    """Run vault_io.py under Hermes' python. Returns its JSON; any failure -> {"ok": False, "error"}."""
+    agent_dir = CFG.get("hermes_agent_dir") or ""
+    try:
+        p = await asyncio.create_subprocess_exec(PY, VAULT_IO, cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                                                 stderr=asyncio.subprocess.DEVNULL,
+                                                 env={**os.environ, "HERMES_AGENT_DIR": str(xpath(agent_dir)) if agent_dir else ""})
+        out, _ = await asyncio.wait_for(p.communicate(json.dumps(payload or {}).encode()), timeout)
+        r = json.loads(out.decode().strip().splitlines()[-1])
+        return r if isinstance(r, dict) else {"ok": False, "error": "The vault didn't answer."}
+    except Exception:
+        return {"ok": False, "error": "The vault didn't accept it. Nothing was saved."}
+
+
+def _site(url):
+    m = re.match(r"(https?://[^/?#]+)", str(url or "").strip().lower())
+    return m.group(1) if m else ""
+
+
+def _cfg_secret(origin):
+    for k, v in (CFG.get("secrets") or {}).items():
+        if _site(k) == _site(origin) and isinstance(v, dict) and v.get("password"):
+            return {"identifier": str(v.get("identifier") or ""), "password": str(v["password"])}
+    return None
+
+
+async def vault_logins():
+    """Metadata of the vault's logins (never a secret), cached 15s."""
+    if time.time() - _VLIST["ts"] > 15:
+        r = await vault_io("list", timeout=15)
+        _VLIST.update(ts=time.time(), items=[i for i in (r.get("items") or []) if i.get("kind") == "login"] if r.get("ok") else [])
+    return _VLIST["items"]
+
+
+def vault_changed():
+    _VLIST["ts"] = 0.0
+    changed()
+
+
+async def has_secret(origin):
+    """Is a login/token saved for this site? Cheap enough for a requirement check."""
+    if not _site(origin):
+        return False
+    if _cfg_secret(origin):
+        return True
+    return any(_site(o) == _site(origin) for i in await vault_logins() for o in (i.get("origins") or [i.get("origin")]))
+
+
+async def get_secret(origin):
+    """{"identifier", "password"} for this site, or None. Resolved at the moment of use: never cached, logged,
+    written to a card, or returned over HTTP."""
+    hit = _cfg_secret(origin)
+    if hit:
+        return hit
+    for i in await vault_logins():
+        if any(_site(o) == _site(origin) for o in (i.get("origins") or [i.get("origin")])):
+            r = await vault_io("resolve", {"id": i["id"]})
+            if r.get("ok") and r.get("password"):
+                return {"identifier": str(r.get("identifier") or ""), "password": str(r["password"])}
+    return None
 
 
 async def _call_hook(mod, hook):
@@ -1171,10 +1460,17 @@ async def h_x(req):
 
 
 async def h_reload(req):
-    """POST /admin/reload {app?, startup?}: hot-reload app modules. Admin key only."""
+    """POST /admin/reload {app?, startup?, config?}: hot-reload app modules. Admin key only.
+    config=true first re-reads config.json (app options only: keys, ports, paths and takeover need a restart)."""
     b = await req.json() if req.can_read_body else {}
     b = b or {}
     try:
+        if b.get("config"):
+            fresh = json.load(open(CFG_PATH))
+            pinned = {k: CFG[k] for k in PINNED_CFG if k in CFG}
+            locked = {k: bool((CFG.get("apps") or {}).get(k)) for k in SERVER_ONLY}
+            CFG.clear(); CFG.update(fresh); CFG.update(pinned)
+            CFG["apps"] = {**(CFG.get("apps") or {}), **locked}
         if b.get("startup"):
             for n in ([b["app"]] if b.get("app") else list(MODS)):
                 await _stop_app(n)
@@ -1186,6 +1482,79 @@ async def h_reload(req):
         if b.get("startup") and hasattr(MODS[n], "startup"):
             spawn(MODS[n].startup(), app=n)
     return web.json_response({"reloaded": names})
+
+
+PINNED_CFG = ("admin_key", "card_secret", "base", "port", "bind", "state_dir", "hermes_home", "hermes_bin", "hermes_python",
+              "hermes_agent_dir", "api_url", "api_key", "app_dirs", "secrets")
+
+
+async def h_cards(req):
+    """GET /api/cards: every card with tier, on/off and what it still needs (plus `how` for the agent).
+    POST /api/cards {app, on}: the same switch as the Cards card (never takeover, never a core card)."""
+    if req.method == "POST":
+        b = await req.json()
+        await set_app(str(b.get("app") or ""), b.get("on"))
+    cards = await catalog()
+    for c in cards:
+        hows = {r["id"]: r["how"] for r in await requirements(c["name"])}
+        for r in c["requires"]:
+            r["how"] = hows.get(r["id"], "")
+        mod = CATALOG.get(c["name"])
+        c["settable"] = [{k: f.get(k) for k in ("id", "label", "hint", "type") if f.get(k)} for f in (getattr(mod, "SETUP", None) or [])]
+        c["agent_actions"] = list(getattr(mod, "AGENT_ACTIONS", ()))
+    return web.json_response({"cards": cards})
+
+
+async def h_setup(req):
+    """POST /api/setup/<app> {values?, verify?}: save guided-setup values (non-secret, declared by the app), then
+    report what is still missing. verify=true also runs each requirement's real round-trip check."""
+    name = req.match_info["app"]
+    if name not in CATALOG or name in SERVER_ONLY:
+        raise web.HTTPNotFound(text="no such card")
+    b = await req.json() if req.can_read_body else {}
+    b = b if isinstance(b, dict) else {}
+    saved = setup_save(name, b["values"]) if b.get("values") else None
+    _REQ.pop(name, None)
+    reqs = [dict(r) for r in await requirements(name)]
+    if b.get("verify"):
+        by = {r["id"]: r for r in getattr(CATALOG[name], "REQUIRES", [])}
+        for r in reqs:
+            fn = by.get(r["id"], {}).get("verify")
+            if not fn or not r["ok"]:
+                continue
+            try:
+                ok, detail = await asyncio.wait_for(fn(), 25)
+            except Exception as e:
+                ok, detail = False, f"couldn't check ({type(e).__name__})"
+            r["verified"], r["detail"] = bool(ok), str(detail or "")[:300]
+    out = {"app": name, "enabled": name in MODS, "ready": all(r["ok"] or r["optional"] for r in reqs), "requires": reqs}
+    if saved is not None:
+        out["saved"] = sorted(saved)
+    return web.json_response(out)
+
+
+async def h_app_act(req):
+    """POST /api/act/<app> {action, ...}: the few harmless things an app lets the agent do on its one-per-install
+    card (AGENT_ACTIONS: add a watch, add a host). Approvals are never among them."""
+    mod = MODS.get(req.match_info["app"])
+    b = await req.json()
+    action = str(b.pop("action", ""))
+    if not mod or action not in getattr(mod, "AGENT_ACTIONS", ()):
+        raise web.HTTPForbidden(text="not something the agent can do on that card")
+    cid = getattr(mod, "CID", None)
+    if not cid or not meta(cid):
+        raise web.HTTPNotFound(text="open the card first")
+    _STATE.pop(cid, None)
+    return web.Response(text=str(await mod.act(cid, action, b) or "ok"))
+
+
+async def h_hook(req):
+    """POST /hook/<app>/<tail>: a callback from an outside service (only reachable if the owner chose to publish
+    it). No card token or admin key applies: the app's hook() must authenticate the call itself."""
+    mod = MODS.get(req.match_info["app"])
+    if not mod or not hasattr(mod, "hook"):
+        raise web.HTTPNotFound()
+    return await mod.hook(req, req.match_info["tail"])
 
 
 async def _stop_app(name):
@@ -1271,12 +1640,18 @@ CORS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Con
 def authorize(req):
     """Default deny. Returns nothing; raises 403. Sets req["admin"] / req["cid"]."""
     if is_admin(req):
-        req["admin"] = True; return
+        req["admin"] = True
+        cid = req.match_info.get("cid")
+        if cid and card_authed(req, cid):
+            req["cid"] = cid
+        return
     info = req.match_info
     cid = info.get("cid")
     name = getattr(info.route, "name", None) if hasattr(info, "route") else None
     if name in ("card", "act") and card_authed(req, cid):
         req["cid"] = cid; return
+    if name == "hook":
+        return
     if name == "x":
         mod = MODS.get(info.get("app"))
         xcid = req.headers.get("X-Card-Id", "")
@@ -1335,7 +1710,18 @@ async def h_get(req):
     for k in ("approval", "question"):        # the protocol ids stay server-side
         if isinstance(out.get(k), dict):
             out[k] = {a: b for a, b in out[k].items() if a not in ("request_id", "execution_generation")}
-    st = await card_state(cid, m)
+    mod = APPS.get(m.get("kind"))
+    setup = None
+    if mod is None:
+        gone = off_kind(m.get("kind"))
+        if gone is not None:
+            out["off"] = {"app": gone.__cardhub_name__, "title": app_title(gone)}
+    elif getattr(mod, "REQUIRES", None):
+        setup = setup_bundle(mod.__cardhub_name__, await requirements(mod.__cardhub_name__))
+        if setup:
+            out["setup"] = setup
+    # a card that still needs setup never runs its app code: it shows the checklist instead of failing
+    st = None if (setup and not setup["ready"]) else await card_state(cid, m)
     if st is not None:
         sv = f"{st.get('v')}.{_SET['v']}"
         if sv != req.query.get("sv"):
@@ -1360,6 +1746,11 @@ async def h_act(req):
     mod = APPS.get(m.get("kind"))
     if action in getattr(mod, "ADMIN_ACTIONS", ()) and not req.get("admin"):
         raise web.HTTPForbidden(text="forbidden")
+    if action in getattr(mod, "TAP_ONLY", ()) and req.get("cid") != cid:
+        # approvals that reach the outside world (dial, buy, deploy, fix) need the card's own token: a tap
+        raise web.HTTPForbidden(text="Only a tap in the card can do that.")
+    if mod is None and off_kind(m.get("kind")) is not None:
+        raise web.HTTPConflict(text="This card is switched off. Turn it on in the Cards card.")
     _STATE.pop(cid, None)
     try:
         if action == "settings":
@@ -1429,7 +1820,10 @@ def build_app():
         web.get("/api/outbox", h_outbox), web.post("/api/outbox/fail", h_outbox_fail),
         web.post("/api/prompt", h_prompt), web.post("/api/notice", h_notice),
         web.get("/health", h_health), web.post("/admin/reload", h_reload),
+        web.get("/api/cards", h_cards), web.post("/api/cards", h_cards), web.post("/api/setup/{app}", h_setup),
+        web.post("/api/act/{app}", h_app_act),
     ])
+    app.router.add_resource("/hook/{app}/{tail:.*}", name="hook").add_route("POST", h_hook)
     x = app.router.add_resource("/x/{app}/{tail:.*}", name="x")
     x.add_route("GET", h_x); x.add_route("POST", h_x)
     app.router.add_route("OPTIONS", "/{tail:.*}", h_options)
@@ -1447,7 +1841,7 @@ async def start():
     """Bring the hub up. Returns the AppRunner (tests call this; main() then waits forever)."""
     global BOOT
     await off_loop(load_store)
-    _load_settings()
+    _load_settings(); _load_json(APPS_FILE, _TOGGLES); _load_json(SETUP_FILE, _SETUP)
     load_apps()
     r = web.AppRunner(build_app(), access_log=None); await r.setup()
     await web.TCPSite(r, CFG.get("bind") or "127.0.0.1", CFG["port"]).start()

@@ -15,6 +15,9 @@ import json, zlib
 import hub
 
 KINDS = ["inbox"]
+TIER = "core"
+TITLE = "Needs you"
+BLURB = "Everything waiting on your OK, from every card, in one stack."
 CID = "inbox"
 ICON = "✋"
 SETTINGS = [

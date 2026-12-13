@@ -1,0 +1,48 @@
+<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<!--GLASS-->
+<style>
+.wrap{max-width:480px}
+.top{display:flex;align-items:center;gap:8px}
+.top .g-sub{flex:1;min-width:0;overflow-wrap:anywhere}
+.ws{display:flex;flex-direction:column;gap:var(--g-gap);margin-top:12px}
+.w{padding:12px 13px;flex:0 0 auto}
+.wh{display:flex;align-items:baseline;gap:8px}
+.wh b{flex:1;min-width:0;font-size:14px;font-weight:650;line-height:1.3;overflow-wrap:anywhere}
+.wh span{flex:0 0 auto;font-size:17px;font-weight:750;font-variant-numeric:tabular-nums}
+.w .g-bar{margin-top:8px;height:8px}
+.w .g-bar>i::after{display:none}
+.w.warn .g-bar>i{background:var(--orange)}.w.warn .wh span{color:var(--orange)}
+.w.hot .g-bar>i{background:var(--red)}.w.hot .wh span{color:var(--red)}
+.wr{font-size:11.5px;color:var(--mu);margin-top:6px}
+.stale .w{opacity:.55}
+.empty{font-size:12.5px;color:var(--mu);padding:16px 10px;text-align:center}
+.msg{font-size:12.5px;line-height:1.4;color:var(--red);margin-top:10px;overflow-wrap:anywhere}
+.ft{font-size:10.5px;color:var(--mu);margin-top:10px}
+.hide{display:none!important}
+</style></head><body><div class="wrap g-stage"><div class="glass g-card g-in">
+<div class=top><div class=g-sub id=sub>Loading…</div><button type=button class="g-btn sm ghost" data-a=refresh aria-label="Refresh">↻</button></div>
+<div class=ws id=ws></div>
+<div class="msg hide" id=msg></div>
+<div class=ft id=ft></div>
+</div></div>
+<!--GLASSJS-->
+<script>
+const {esc,$}=G;let S=null;
+function left(ts){if(!ts)return '';const s=ts-Date.now()/1000;if(s<=0)return 'resets any moment';
+ const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);
+ return 'resets in '+(d?d+'d '+h+'h':h?h+'h '+m+'m':Math.max(1,m)+'m')}
+G.on('click','[data-a=refresh]',async()=>{try{const t=await G.post('refresh',{},{quiet:true});if(t==='just refreshed')G.toast('Just refreshed')}catch(e){G.toast(e.message)}G.refresh(true)});
+function render(){if(!S)return;const W=S.windows||[];
+ $('sub').textContent=(S.plan?'Claude '+S.plan.charAt(0).toUpperCase()+S.plan.slice(1)+' plan':'Your Claude plan')+(W.length?' · '+W.length+' limit'+(W.length===1?'':'s'):'');
+ $('ws').classList.toggle('stale',!!S.error&&W.length>0);
+ G.patch($('ws'),W.length?W.map(w=>{const p=Math.max(0,+w.pct||0),cls=p>=90?' hot':p>=75?' warn':'';
+  return '<div class="w g-pane'+cls+'" data-k="'+esc(w.id)+'"><div class=wh><b>'+esc(w.label)+'</b><span>'+esc(Math.round(p))+'%</span></div>'+
+   '<div class=g-bar><i style="width:'+Math.min(100,p).toFixed(1)+'%"></i></div>'+
+   (G.set.show_reset!==false&&w.resets?'<div class=wr>'+esc(left(w.resets))+'</div>':'')+'</div>'}).join('')
+  :S.error?'':'<div class=empty>'+(S.loading?'Reading your usage…':'No usage figures yet.')+'</div>');
+ $('msg').textContent=S.error||'';$('msg').classList.toggle('hide',!S.error);
+ $('ft').textContent=S.fetched?'Read from Claude at '+new Date(S.fetched*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):''}
+G.onSettings(render);
+G.every(30000,render);
+G.live({interval:3000,onData(d,st){if(st){S=st;render()}}});
+</script></body></html>

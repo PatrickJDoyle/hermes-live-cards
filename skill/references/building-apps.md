@@ -9,6 +9,19 @@ from aiohttp import web
 
 KINDS = ["mykind"]                          # card kinds this module owns
 ICON = "📦"                                 # shown in the shared header
+TITLE = "My card"                           # name in the Cards card and on the Set up face
+BLURB = "One line on what it does."         # shown in the Cards card
+TIER = "extra"                              # core | recommended | extra (default for your own apps: recommended = on)
+REQUIRES = [                                # what the card needs before it can work (optional)
+    {"id": "token", "label": "Example API token", "why": "Reads your orders.",       # why: one sentence, shown on the card
+     "how": "Create a read-only token at example.com → Settings → API, save it with card_vault (kind secret, origin https://api.example.com).",
+     "check": lambda: hub.has_secret("https://api.example.com")},                   # cheap + local; sync or async; bool or (bool, detail)
+    {"id": "feed", "label": "News feed", "why": "Adds the news section.", "how": "...",
+     "optional": True, "section": "news", "check": lambda: bool(hub.conf("mykind").get("feed"))},
+]
+SETUP = [{"id": "feed", "label": "Feed name", "hint": "letters only", "pattern": "[a-z]+"}]   # plain values guided setup may save
+TAP_ONLY = ("approve",)                     # outside-world approvals: need the card's own token (a tap), never the admin key
+AGENT_ACTIONS = ("add", "refresh")          # harmless things the agent may do through card_do
 SETTINGS = [                                # options behind the card's cog (optional)
     {"id": "sort", "label": "Sort by", "type": "select", "options": [["new", "Newest"], ["name", "Name"]], "default": "new", "group": "My card"},
     {"id": "limit", "label": "Rows", "type": "number", "default": 10, "min": 5, "max": 50, "step": 5, "group": "My card"},
@@ -31,6 +44,17 @@ Rules that keep a card cheap and safe:
 - `state()` must return fast. Cache slow sources and refresh them in the background (`hub.spawn(...)`); run blocking work with `await hub.off_loop(fn, *args)`. Never open SQLite, walk directories or read big files inside a coroutine.
 - `"v"` must be a hash of the content, not a timestamp. A version that changes on every poll keeps the card awake.
 - Read options with `hub.settings_for("mykind", cid)`. Never declare a setting that changes access, keys or which apps are on: such ids are refused.
+- Top-level code must have no side effects: an app that is switched off is still imported, so the Cards card can list it and check what it needs. Do the work in `startup()`.
+
+## Not set up yet
+- While a required `REQUIRES` item is missing, your `state()` is not called: the shared runtime shows the Set up face (a tick or cross and the `why` per item, plus "Set this up with Hermes"). Your entry point must still return the card.
+- An optional item with `"section": "news"` swaps the block marked `data-sec="news"` for a one-line hint. Use `G.missing("feed")` if the template needs to know.
+- Read connection details with `hub.conf("mykind")` at the moment of use (config.json `"mykind": {...}` overlaid by what guided setup saved), never cached at import. Read secrets with `await hub.get_secret(origin)` → `{"identifier", "password"}`; never store or log them.
+- `SETUP` ids containing `key`, `token`, `secret`, `password` or `command` are refused: secrets go through a vault card, and anything the hub would execute stays in `config.json`.
+- Add a section for your card to the setup guide your agent reads (`references/setup.md`): what it needs, how to get it, which values to save.
+
+## Approvals inside an app
+An action that reaches the outside world only *stages* it (`buy` → pending). The card shows the shared `.g-need` box with exactly what will happen; the action that does it (`approve`) is in `TAP_ONLY`, honours `dry_run: true`, and `waiting()` lists it for the inbox. `hub.run_job(prompt, title)` hands approved work to a background Hermes run with its own job card.
 
 `waiting()` item:
 ```python
@@ -53,8 +77,9 @@ The inbox POSTs the action to `/k/<owner_cid>/act/<action>` with your payload an
 - `hub.singleton(kind, title, "x.html")` → `{"id", "card"}` for a one-per-install card. `hub.new_card(kind, title, template="x.html", **meta)` → `(cid, card_path)` for per-item cards.
 - `hub.meta(cid)`, `hub.upd(cid, **fields)`, `hub.emit(cid, kind, text, **extra)`, `hub.events(cid)`, `hub.all_metas()`.
 - `hub.data_dir("myapp")` → your private state folder; `hub.write_private(path, text)` writes atomically, mode 0600.
-- `hub.CFG`, `hub.HERMES_HOME`, `hub.xpath(path)`, `hub.http()` (the shared `ClientSession`), `hub.api_call(method, path, body)` (Hermes API).
-- `hub.start_run(prompt, on_event, on_done)`, `hub.run_event_to_card(cid)`.
+- `hub.CFG`, `hub.conf("myapp")`, `hub.HERMES_HOME`, `hub.xpath(path)`, `hub.http()` (the shared `ClientSession`), `hub.api_call(method, path, body)` (Hermes API).
+- `await hub.has_secret(origin)`, `await hub.get_secret(origin)`, `await hub.requirements("myapp")`.
+- `hub.start_run(prompt, on_event, on_done)`, `hub.run_event_to_card(cid)`, `await hub.run_job(prompt, title)` → `(cid, card, run_id)`.
 - `hub.push(text, card=path, kind="mykind", level="failure")`: always `hub.spawn(...)` it. Deliverables settings are applied for you.
 - `hub.spawn(coro, app="myapp")` for background work (cancelled before a reload re-runs `startup()`).
 
@@ -76,5 +101,6 @@ curl -s -X POST -H "X-Admin-Key: $ADMIN_KEY" 127.0.0.1:{{PORT}}/admin/reload -d 
 ## Verify every card
 1. `python3 -m unittest discover -s tests` still passes; add your app's cases next to it.
 2. The entry point returns a card path; `GET /k/<cid>` with the card token returns state; without a token it is 403.
-3. Outside-world actions: prove the approval stage blocks (Reject = nothing happens) with a `dry_run` flag, without really sending.
-4. `node --check` on the card's script, and look at it at 320 / 375 / 960px in light and dark (`tests/README.md`).
+3. Outside-world actions: prove the approval stage blocks (Reject = nothing happens, the admin key alone gets 403) with a `dry_run` flag, without really sending.
+4. With nothing configured, the card opens and shows Set up (or its hints), never an error.
+5. `node --check` on the card's script, and look at it at 320 / 375 / 960px in light and dark (`tests/README.md`): add `tests/cards/<name>.js` with `demo` and `hostile` content and the browser tests pick it up.

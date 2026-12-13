@@ -203,7 +203,7 @@ say "Local port $PORT, card base $BASE"
 # ---------------------------------------------------------------- 5. Code
 say "Installing cardhub to $DIR"
 if [ "$(cd "$REPO/cardhub" && pwd -P)" != "$(cd "$DIR" && pwd -P)" ]; then
-  rm -rf "$DIR/apps" "$DIR/templates"            # code only; config.json, cards/, out/, data/ stay
+  rm -rf "$DIR/apps" "$DIR/templates" "$DIR/voice"   # code only; config.json, cards/, out/, data/ stay
   rm -f "$DIR/vault_save.py" "$DIR/draft_card.py" "$DIR/vault_card.py" "$DIR/today_card.py"   # replaced by card.py / vault_io.py
   (cd "$REPO/cardhub" && tar --exclude=config.json --exclude=cards --exclude=out --exclude=data \
        --exclude=__pycache__ --exclude='*.pyc' -cf - .) | (cd "$DIR" && tar --no-same-owner -xf -)
@@ -342,6 +342,35 @@ if [ "$SERVICE" != none ]; then
   say "Service $NAME is up${SANDBOX:+ (systemd sandbox: $SANDBOX)}: $("$PYTHON" -c 'import sys,urllib.request;print(urllib.request.urlopen("http://127.0.0.1:%s/health"%sys.argv[1]).read().decode())' "$PORT")"
 fi
 
+# ---------------------------------------------------------------- 7b. Per card: ready, or what it still needs
+# Asked of the running service itself (the same checks the cards use), so this is never a guess.
+CARD_STATUS=""
+if [ "$SERVICE" != none ]; then
+  CARD_STATUS="$("$PYTHON" - "$DIR/config.json" <<'PYEOF' || true
+import json, sys, urllib.request
+cfg = json.load(open(sys.argv[1]))
+req = urllib.request.Request("http://127.0.0.1:%s/api/cards" % cfg["port"], headers={"X-Admin-Key": cfg["admin_key"]})
+try:
+    cards = json.load(urllib.request.urlopen(req, timeout=20))["cards"]
+except Exception as e:
+    print("  (couldn't ask the service which cards are ready: %s)" % type(e).__name__); sys.exit(0)
+for c in cards:
+    missing = [r for r in c["requires"] if not r["ok"] and not r["optional"]]
+    optional = [r for r in c["requires"] if not r["ok"] and r["optional"]]
+    state = "ready" if not missing else "needs setup"
+    if not c["enabled"]:
+        state = "off (switch it on in the Cards card)" + ("" if not missing else "; will need setup")
+    print("  %-12s %-17s %s" % (c["tier"], c["title"][:17], state))
+    for r in missing:
+        print("  %-12s %-17s   - %s: %s" % ("", "", r["label"], r["why"] or "required"))
+    for r in optional:
+        print("  %-12s %-17s   - optional, %s: %s" % ("", "", r["label"], r["why"] or "adds a section"))
+PYEOF
+)"
+  say "Cards"
+  printf '%s\n' "$CARD_STATUS"
+fi
+
 # ---------------------------------------------------------------- 8. tailscale serve
 if [ "$NO_TS" = 0 ]; then
   say "Publishing on your tailnet: $BASE"
@@ -401,6 +430,10 @@ Hermes Live Cards is installed.
   plugin    : $PLUGIN_STATE
   skill     : $([ "$NO_SKILL" = 0 ] && echo "$SKILL_DIR" || echo "not installed")
   takeover  : $(case "$CFG_OUT" in *takeover-on*) echo ON;; *) echo "off (enable: ./install.sh --enable-takeover)";; esac)
+
+Cards that say "needs setup" above show a checklist when you open them: tap "Set this up with Hermes" and your
+agent walks you through it in the chat (secrets go into a vault card, never the chat). Extras are off until you
+switch them on: ask Hermes to "show the cards card".
 
 Optional, in Hermes' own config (both are your call, neither is switched on for you):
   hermes plugins enable live-cards            grant "conversation.cards" when asked: cards can then arrive without a model turn

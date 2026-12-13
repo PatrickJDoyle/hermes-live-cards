@@ -6,9 +6,11 @@ card token plus a single-use form token, TTL 30 min -> the user types in the car
 /x/vault/submit/<cid> (card token + X-Vault-Token) -> vault_io.py via STDIN, run with the Hermes agent's own
 python -> card shows "Saved", form token burned, card file rewritten without it.
 If this Hermes install has no vault module, the save fails cleanly and the card says so.
+Kinds: login (username + password, typed twice), secret (an API token or private link: pasted once; give
+`identifier_label` to also ask for the id that goes with it, e.g. "Account SID"), payment (a card).
 Secrets are never logged, never written to events/meta, never in argv.
 """
-import asyncio, json, os, secrets, sys, time
+import asyncio, json, secrets, time
 from aiohttp import web
 import hub
 
@@ -16,9 +18,10 @@ KINDS = ["vault"]
 ICON = "🔒"
 CARD_HTTP = ("submit/",)
 TTL = 1800
-PY = hub.CFG.get("hermes_python") or sys.executable
-VAULT_IO = str(hub.H / "vault_io.py")
-AGENT_DIR = hub.CFG.get("hermes_agent_dir") or ""
+TIER = "core"
+TITLE = "Vault"
+BLURB = "Type a password, token or payment card into a one-shot form. It never passes through the chat."
+OPEN = False
 _LOCK = asyncio.Lock()
 SETTINGS = []   # nothing about a vault form is adjustable from the card; it still gets the shared defaults
 
@@ -33,17 +36,7 @@ def _burn(cid, phase, **kw):
     return m
 
 
-async def vault_io(cmd, payload=None, timeout=30):
-    """Run vault_io.py under Hermes' python. Returns its JSON; any failure -> {"ok": False, "error"}."""
-    try:
-        p = await asyncio.create_subprocess_exec(PY, VAULT_IO, cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                                                 stderr=asyncio.subprocess.DEVNULL,
-                                                 env={**os.environ, "HERMES_AGENT_DIR": str(hub.xpath(AGENT_DIR)) if AGENT_DIR else ""})
-        out, _ = await asyncio.wait_for(p.communicate(json.dumps(payload or {}).encode()), timeout)
-        r = json.loads(out.decode().strip().splitlines()[-1])
-        return r if isinstance(r, dict) else {"ok": False, "error": "The vault didn't answer."}
-    except Exception:
-        return {"ok": False, "error": "The vault didn't accept it. Nothing was saved."}
+vault_io = hub.vault_io      # the one runner of vault_io.py lives in the hub (apps resolve their API tokens through it)
 
 
 async def state(cid, m):
@@ -51,7 +44,8 @@ async def state(cid, m):
         m = _burn(cid, "expired")
     return {"v": m.get("v"), "phase": m.get("phase"), "kind": m.get("vkind"), "origin": m.get("origin"),
             "label": m.get("label"), "handle": m.get("handle"), "saved_label": m.get("saved_label"),
-            "identifier": m.get("identifier"), "expires": m.get("expires"), "error": m.get("verror")}
+            "identifier": m.get("identifier"), "expires": m.get("expires"), "error": m.get("verror"),
+            "identifier_label": m.get("id_label") or ""}
 
 
 async def act(cid, action, body):
@@ -74,7 +68,8 @@ async def _open(req):
     tok = secrets.token_urlsafe(24)
     hub.save_meta(cid, {"id": cid, "kind": "vault", "title": "Save to vault", "phase": "waiting", "created": time.time(),
                         "template": "vault.html", "expires": time.time() + TTL, "token": tok, "vkind": kind, "origin": origin,
-                        "label": str(b.get("label") or origin or "Card")[:80]})
+                        "label": str(b.get("label") or origin or "Card")[:80],
+                        "id_label": str(b.get("identifier_label") or "").strip()[:40] if kind == "secret" else ""})
     path = hub.write_card(cid, "vault.html", extra={"vtok": tok})
     hub.upd(cid, card=path)
     return web.json_response({"id": cid, "card": path, "expires_in": TTL})
@@ -99,10 +94,15 @@ async def _submit(req, cid):
         return web.json_response({"ok": False, "error": "Bad request."}, status=400)
     kind = m["vkind"]
     if kind in ("login", "secret"):
-        if not f.get("password") or f.get("password") != f.get("password2"):
+        # a login is typed, so it is typed twice; a token or link is pasted, so once is enough
+        if not f.get("password") or not isinstance(f["password"], str):
+            return web.json_response({"ok": False, "error": "Nothing was entered."})
+        if kind == "login" and f.get("password") != f.get("password2"):
             return web.json_response({"ok": False, "error": "The two entries don't match."})
-        payload = {"kind": kind, "origin": m["origin"], "label": m["label"],
-                   "identifier": str(f.get("identifier") or "").strip()[:200], "password": f["password"]}
+        ident = str(f.get("identifier") or "").strip()[:200] if (kind == "login" or m.get("id_label")) else ""
+        if m.get("id_label") and not ident:
+            return web.json_response({"ok": False, "error": f"Enter the {m['id_label']}."})
+        payload = {"kind": kind, "origin": m["origin"], "label": m["label"], "identifier": ident, "password": f["password"]}
     else:
         payload = {"kind": "payment", "label": str(f.get("nick") or "Card")[:40], **{k: str(f.get(k, ""))[:40] for k in ("name", "num", "mm", "yy", "cvc", "pc")}}
     async with _LOCK:
@@ -119,6 +119,7 @@ async def _submit(req, cid):
         _burn(cid, "saved", handle=r["handle"], saved_label=r.get("label"), identifier=r.get("identifier"), verror=None)
         hub.emit(cid, "action", "Saved to vault", action="saved")
         hub.log("vault saved", cid, r["handle"])
+        hub.vault_changed()      # cards waiting on this secret see it on their next poll
     return web.json_response({"ok": True, "label": r.get("label"), "identifier": r.get("identifier")})
 
 

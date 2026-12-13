@@ -2,6 +2,7 @@
 folder in cardhub's config.json under "app_dirs". It shows every part of the contract:
 
   KINDS / ICON     the card kind this module owns, and the icon in the shared header
+  TITLE / BLURB / TIER  how the card is listed in the Cards card (and whether it starts switched on)
   SETTINGS         options that appear behind the card's cog, saved per kind (or "just this card")
   SECTIONS         parts of the card the user can hide from the cog
   state()          what the card shows; "v" must change when (and only when) the content changes
@@ -16,6 +17,9 @@ import hub
 
 KINDS = ["hello"]
 ICON = "👋"
+TITLE = "Hello"                                  # name in the Cards card
+BLURB = "The example card: a counter and a greeting."
+TIER = "recommended"                             # core | recommended | extra; recommended = on once its folder is in app_dirs
 SECTIONS = [["counter", "Counter"], ["tips", "Tips"]]
 SETTINGS = [
     {"id": "name", "label": "Who to greet", "type": "text", "default": "world", "max_len": 30, "group": "Hello"},

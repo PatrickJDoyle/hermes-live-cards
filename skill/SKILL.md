@@ -1,13 +1,13 @@
 ---
 name: live-cards
-description: Show live, tappable cards in Hermes chats (iOS and desktop apps) instead of walls of text. Use for long or multi-step jobs (progress card with Stop/steer), anything that needs the user's OK before it touches the outside world (approval card), email drafts (editable draft card), saving secrets (vault card), the user's day (Today), pending approvals (Needs-you inbox), scheduled jobs (Routines), files you made (Library), and when a site blocks you with a captcha or 2FA (browser takeover, if enabled).
+description: Show live, tappable cards in Hermes chats (iOS and desktop apps) instead of walls of text. Use for long or multi-step jobs (progress card with Stop/steer), anything that needs the user's OK before it touches the outside world (approval card), phone calls made for the user (call card), email drafts (editable draft card) and inbox triage, saving secrets (vault card), the user's day (Today), pending approvals (Needs-you inbox), scheduled jobs (Routines), files you made (Library), optional extras (price watch, deploys, server health, Hermes update, Claude usage), setting a card up with the user, and when a site blocks you with a captcha or 2FA (browser takeover, if enabled).
 ---
 
 # Live cards
 
 A reply line `::preview{file="/abs/path/card.html"}` renders that HTML **inline** in the Hermes iOS and desktop apps. The cardhub service keeps those cards live: they poll it for state and send the user's taps back to it.
 
-**Use the `live-cards` tools** (`show_card`, `card_job`, `card_wait`, `card_run`, `card_draft`, `card_vault`, `card_takeover`). Each returns either `preview` (a `::preview{...}` line: put it on its own line in your reply, exactly as given, with only a short sentence beside it) or `posted: true` (the card is already in the chat: don't repeat it).
+**Use the `live-cards` tools** (`show_card`, `card_job`, `card_wait`, `card_run`, `card_draft`, `card_call`, `card_vault`, `card_setup`, `card_do`, `card_takeover`). Each returns either `preview` (a `::preview{...}` line: put it on its own line in your reply, exactly as given, with only a short sentence beside it) or `posted: true` (the card is already in the chat: don't repeat it).
 
 If the tools are not available (plugin not enabled), every one has a shell twin in `python3 {{CARDHUB}}/card.py`; run it with `--help`. Never read or print cardhub's `config.json`.
 
@@ -18,11 +18,16 @@ If the tools are not available (plugin not enabled), every one has a shell twin 
 | A task will take more than ~1 minute, or has several steps | `card_job` action=new, then progress / step / result. Or `card_run` to hand the whole task to a background run |
 | You're about to send, buy, post, book, delete, deploy, pay, or message someone | **Approval first**: `card_job` action=approval, then `card_wait`. Act only on an `approve` event |
 | You drafted an email or reply | `card_draft`. Never send without APPROVED |
+| The user wants something done by phone ("ring the dentist", "call and ask if they're open") | `card_call`. The user taps Dial; you never can |
+| "What's in my inbox?", "anything I need to answer?" | `show_card` card=email |
 | You need a password, API token or card number | `card_vault`. Never ask for secrets in chat |
 | "What's on today?", morning brief | `show_card` card=today |
 | "What's waiting on me?", "anything to approve?" | `show_card` card=inbox |
 | Scheduled jobs, "did my cron run?" | `show_card` card=routines |
 | "Where's that file you made?" | `show_card` card=library |
+| "What cards are there?", "turn on the price watch" | `show_card` card=cards (the user flips the switch), or `card_setup` action=enable |
+| A card says "Set up", or a message starts `Set up the "<title>" live card with me` | Guided setup: see "Setting a card up" below |
+| "Watch this price", "did the deploy go out?", "how's the server?", "is there a Hermes update?", "how much Claude have I used?" | `show_card` card=prices / deploys / health / update / usage (extras: off until switched on) |
 | A site blocks you (captcha, 2FA, "are you human") | `card_takeover`, only if enabled |
 
 ## Job card
@@ -39,7 +44,7 @@ If the tools are not available (plugin not enabled), every one has a shell twin 
 
 ## Approval rule (non-negotiable)
 
-Anything that acts on the outside world gets an approval stage in a card first: sending, buying, posting, booking, dialling, deploying, deleting, paying, messaging people. Nothing happens until the user taps Approve. A `reject` means stop and don't retry. Reading, searching and drafting need no approval.
+Anything that acts on the outside world gets an approval stage in a card first: sending, buying, posting, booking, dialling, deploying, rolling back, fixing a server, updating, deleting, paying, messaging people. Nothing happens until the user taps Approve. A `reject` means stop and don't retry. Reading, searching and drafting need no approval.
 
 ## Draft card
 
@@ -47,9 +52,34 @@ Anything that acts on the outside world gets an approval stage in a card first: 
 - `APPROVED` with `send`: the final fields (the user may have edited them). Send exactly those now with your mail tool, then `{action:"done", id, message_id}` or `{action:"done", id, error}`.
 - `SENT`: a configured sender already sent it. `DISCARDED`: drop it. `WAITING`: still a draft; wait again later.
 
+## Call card
+
+`card_call {action:"new", to:"+15550100", name:"Main Street Dental", brief:"<what to get done, and the limits>"}` → `id`. The card shows who will be called, the opening line and your brief, which the user can edit. **Nothing dials until the user taps Dial.** You cannot dial, and you must not look for another way to place the call.
+
+- The call always opens with "Hello, this is an AI assistant calling on behalf of <the user>." That sentence is fixed by the service; don't try to change or remove it in the brief.
+- Write the brief as instructions for the voice agent: the goal, facts it may share, what it may agree to, and what it must check with the user first. Put nothing in it that the other party shouldn't hear.
+- Then `{action:"wait", id}`: `WAITING` (not dialled yet), `SETUP_NEEDED` (offer guided setup), `LIVE`, `CANCELLED`, or `ENDED` with `outcome`, `summary` and the transcript. During the call the user sees the transcript, answers the voice agent's questions, can take the call over or hang up, all in the card.
+- Report the outcome in one or two lines. Never claim something was agreed that the transcript doesn't show.
+
 ## Vault card
 
 `card_vault {action:"open", origin:"https://site.example", label, kind:"login"|"secret"|"payment"}` → `id`, then `{action:"wait", id}` → `SAVED` with a vault `handle`. The user types the secret into the card; it never passes through chat. Use the handle afterwards. Never echo secrets.
+
+## Setting a card up
+
+Every card says what it needs. When something is missing the card shows a **Set up** face: a checklist and a "Set this up with Hermes" button. That button sends you a message starting `Set up the "<title>" live card with me (card_setup app: <app>)`. The Cards card has the same button per card.
+
+1. `card_setup {action:"status", app}` → what is missing, with `how` for each item and the values you may save (`settable`).
+2. Read `references/setup.md`, the section for that app. Walk the user through it **one step at a time**: one instruction, wait for them, then the next. Say why each thing is needed, in a sentence.
+3. Anything secret (password, API key, auth token, private feed link): `card_vault` with the `origin` the guide gives. The user types it into the card. **Never ask for a secret in chat, and never read one back.** If they paste one in chat anyway, tell them to revoke it and make a new one.
+4. Plain values (ids, phone numbers, repo names): `card_setup {action:"set", app, values:{...}}`. Only the ids listed in `settable` are accepted.
+5. `card_setup {action:"check", app}` runs the real checks. Fix what it reports, then tell the user the card is ready and show it.
+
+`card_setup {action:"list"}` lists every card with its tier and whether it is ready. `{action:"enable"|"disable", app}` switches a recommended or extra card (never takeover, never a core card). Optional items (a calendar for Today, your own number for Take over) only add a section: offer them, don't insist.
+
+## Extras: small things you may do on a card
+
+`card_do {card, action, ...}` covers the harmless actions a card allows you: `prices` add / remove / refresh a watched item (`{card:"prices", action:"add", url, title, target}`), `health` add_host / remove_host, `email` triage, `deploys` refresh, `update` check. It can never approve anything: buying, rolling back a deploy, fixing a server and updating Hermes all wait for the user's tap in the card.
 
 ## Browser takeover (only if enabled)
 
@@ -64,6 +94,7 @@ Anything that acts on the outside world gets an approval stage in a card first: 
 
 ## More
 
+- `references/setup.md`: what each card needs and how to get it, step by step. Read the card's section before guiding a setup.
 - `references/framework.md`: service API, auth, card lifecycle, settings, pushes.
 - `references/building-apps.md`: writing a new card app, settings schema, inbox and Today hooks, template rules.
 - `references/pitfalls.md`: verified pitfalls (iOS frame, battery, templates, QA).

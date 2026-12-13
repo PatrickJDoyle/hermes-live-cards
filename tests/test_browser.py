@@ -5,7 +5,9 @@
                                       (default: a Playwright download in ~/.cache/ms-playwright, or chromium on PATH)
   PLAYWRIGHT_CORE=/path/to/node_modules/playwright-core
                                       (default: tests/node_modules, e.g. after `cd tests && npm i playwright-core`)
-  CARD_SHOTS=/some/dir                also save screenshots of every card (375 and 960 wide, light and dark, both faces)
+  CARD_SHOTS=/some/dir                also save screenshots of every card (375 and 960 wide, light and dark, both faces),
+                                      the Set up faces, the Cards card and the Calls card's approval / live / summary faces
+  CARD_ONLY=setup|store|calls|...     run one group of browser_test.js
 """
 import asyncio, glob, json, os, shutil, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
@@ -127,28 +129,40 @@ class TestTakeoverWithARealBrowser(unittest.TestCase):
 @unittest.skipUnless(CHROMIUM and find_playwright() and shutil.which("node"),
                      "needs node, playwright-core (cd tests && npm i playwright-core) and Chromium")
 class TestCardsInABrowser(unittest.TestCase):
-    def test_governor_xss_layout_settings(self):
-        hub = Hub(apps={"takeover": True})
+    EXTRAS = ("prices", "deploys", "health", "update", "usage")
+
+    def test_governor_xss_layout_settings_setup_store_calls(self):
+        hub = Hub(apps={"takeover": True, **{n: True for n in self.EXTRAS}})     # every card on; nothing configured
+        shop = Hub()                                                             # a default install, for the Cards card's toggles
         try:
             cards = {}
             for name in ("job", "job2", "runjob"):
                 d = hub.admin("/api/new", {"title": {"job": "Comparing 12 laptops", "job2": "Another job", "runjob": "Long job"}[name], "subtitle": "prices + reviews"})[1]
                 cards[name] = d
-            for kind in ("today", "inbox", "routines", "library"):
+            for kind in ("today", "inbox", "routines", "library", "cards", "email") + self.EXTRAS:
                 cards[kind] = hub.admin(f"/x/{kind}/open", {})[1]
             cards["draft"] = hub.admin("/x/draft/new", {"to": "sam@example.com", "subject": "Re: Friday plans", "body": "Hi"})[1]
             cards["vault"] = hub.admin("/x/vault/open", {"kind": "login", "origin": "https://shop.example", "label": "Shop account"})[1]
             cards["takeover"] = hub.admin("/x/takeover/open", {})[1]
+            cards["calls"] = hub.admin("/x/calls/new", {"to": "+15550100", "name": "Main Street Dental", "brief": "Book a check-up next week, mornings if possible."})[1]
             for c in cards.values():
                 c["tok"] = token(c["id"])
-            env = {**os.environ, "CARD_TEST": json.dumps({"url": hub.url, "admin": ADMIN, "cards": cards, "chromium": CHROMIUM,
+            # cards that can't work yet on this bare hub: their real Set up checklists
+            bare = {}
+            for name, c in cards.items():
+                su = hub.poll(c["id"]).get("setup")
+                if su and not su["ready"]:
+                    bare[name] = {"card": c["card"], "id": c["id"], "title": su["title"], "items": su["items"]}
+            self.assertEqual(sorted(bare), ["calls", "deploys", "email", "update", "usage"])
+            store = {"url": shop.url, **shop.admin("/x/cards/open", {})[1]}
+            env = {**os.environ, "CARD_TEST": json.dumps({"url": hub.url, "admin": ADMIN, "cards": cards, "bare": bare, "store": store, "chromium": CHROMIUM,
                                                           "playwright": find_playwright(), "shots": os.environ.get("CARD_SHOTS", "")})}
             r = subprocess.run(["node", str(REPO / "tests" / "browser_test.js")] + ([os.environ["CARD_ONLY"]] if os.environ.get("CARD_ONLY") else []),
-                               env=env, capture_output=True, text=True, timeout=1500)
+                               env=env, capture_output=True, text=True, timeout=2400)
             print("\n" + r.stdout + r.stderr[-3000:])
             self.assertEqual(r.returncode, 0, "browser tests failed (see output above)")
         finally:
-            hub.close()
+            hub.close(); shop.close()
 
 
 if __name__ == "__main__":

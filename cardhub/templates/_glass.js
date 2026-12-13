@@ -3,7 +3,9 @@
    G.live({...})       the ONE poller per card, driven by the battery governor
    G.on(type,sel,fn)   delegated events: templates never build inline onclick strings
    G.esc               HTML-escapes & < > " '
-   Header + settings   every card gets a slim header and a flip-to-settings face, with no template code   */
+   Header + settings   every card gets a slim header and a flip-to-settings face, with no template code
+   Set up face         a card whose app still needs something (an account, a connection) shows a checklist and
+                       "Set this up with Hermes" instead of failing; optional parts get a one-line hint   */
 (function(){
   const C=window.__CARD__||{base:'',id:'',tok:'',kind:'',title:'',icon:''};
   const G=window.G={card:C,set:{},state:null,data:null};
@@ -22,8 +24,9 @@
     const t=await r.text();if(!r.ok)throw new Error(t&&t.length<200?t:'Request failed ('+r.status+')');
     if(!o.quiet)G.refresh();return t};
   // G.say(text): a chat turn through the host app. Resolves true only when the host accepted it.
-  G.say=async function(text){const h=window.hermes;if(!h||typeof h.send!=='function')return false;
-    try{const r=h.send(String(text).slice(0,480));if(r&&typeof r.then==='function'){const a=await r;return !(a&&a.ok===false)}return true}catch(_){return false}};
+  // G.say(text, {hidden:true}): the same turn, sent as a hidden one where the host app supports it.
+  G.say=async function(text,o){const h=window.hermes;if(!h||typeof h.send!=='function')return false;
+    try{const t=String(text).slice(0,480),r=o&&o.hidden?h.send(t,{hidden:true}):h.send(t);if(r&&typeof r.then==='function'){const a=await r;return !(a&&a.ok===false)}return true}catch(_){return false}};
   G.on=function(type,sel,fn){doc.addEventListener(type,e=>{const el=e.target&&e.target.closest&&e.target.closest(sel);if(el)fn(el,e)})};
   G.on('click','[data-say]',el=>{G.say(el.dataset.say).then(ok=>{if(!ok)G.toast('Open this card in the Hermes app to do that')})});
 
@@ -59,8 +62,10 @@
       if(d.title)setTitle(d.title);
       if(d.cfg)applyCfg(d.cfg);
       if('retired' in d)G.retire(!!d.retired);
-      try{live.onData&&live.onData(d,G.state)}catch(e){console.error(e)}
-      if(live.done&&live.done(d,G.state))ended=true;
+      applySetup(d.setup||null,d.off||null);
+      if(!G.blocked){try{live.onData&&live.onData(d,G.state)}catch(e){console.error(e)}
+        if(live.done&&live.done(d,G.state))ended=true}
+      hints();
     }catch(e){fails++;if(e.message==='gone'||e.message==='forbidden'){ended=true;G.gone=e.message}
       try{live.onError&&live.onError(e,fails)}catch(_){}}
     inflight=false;schedule()}
@@ -142,6 +147,45 @@
     const st=c.scrollTop;c.innerHTML=html;c._h=html;c.scrollTop=st;
     if(doc.body.classList.contains('g-settled')&&!root.classList.contains('g-off'))c.querySelectorAll('[data-k]').forEach(e=>{if(!seen.has(e.dataset.k))e.classList.add('g-appear')});
     return true};
+
+  // ---- "Set up" face, switched-off face, and per-section hints ----
+  // The hub sends `setup` while the card's app is missing something it declared in REQUIRES. Required things
+  // missing: the card body is replaced by a checklist (the app's own code is not even run). Only optional things
+  // missing: the card works, and each data-sec block that depends on one shows a one-line hint instead.
+  G.setup=null;G.blocked=false;let suEl=null,suKey='';
+  const TICK='<svg viewBox="0 0 20 20"><path d="M5 10.5l3.2 3.2L15 7"/></svg>',CROSS='<svg viewBox="0 0 20 20"><path d="M6 6l8 8M14 6l-8 8"/></svg>';
+  G.missing=id=>!!(G.setup&&G.setup.items.some(i=>i.id===id&&!i.ok));
+  // the hidden turn behind "Set this up with Hermes": names the card, what is missing, and where the guide is
+  G.setupText=function(s){const miss=s.items.filter(i=>!i.ok).map(i=>i.label).join('; ').slice(0,130);
+    return 'Set up the "'+String(s.title).slice(0,40)+'" live card with me (card_setup app: '+s.app+'). Still missing: '+miss+
+      '. Read references/setup.md in the live-cards skill, section "'+s.app+'", then walk me through it one step at a time. '+
+      'Anything secret goes through card_vault, never typed in chat. Save with card_setup, then check it.'};
+  G.askSetup=async function(s){const ok=await G.say(G.setupText(s),{hidden:true});
+    G.toast(ok?'Hermes will walk you through it in the chat':'Open this card in the Hermes app to set it up');return ok};
+  function suList(items){return '<div class=g-su-list>'+items.map(i=>'<div class="g-su-it '+(i.ok?'ok':i.optional?'opt':'no')+'"><i class=g-su-m>'+(i.ok?TICK:CROSS)+'</i>'+
+    '<div class=g-su-t><b>'+esc(i.label)+(i.optional&&!i.ok?' <em>optional</em>':'')+'</b>'+(i.why?'<small>'+esc(i.why)+'</small>':'')+'</div></div>').join('')+'</div>'}
+  G.setupList=suList;
+  function applySetup(s,off){G.setup=s;const block=!!off||!!(s&&!s.ready);G.blocked=block;
+    const card=front&&front.querySelector('.g-card');if(!card)return;
+    const key=block?JSON.stringify(off||s):'';
+    if(!block){if(suEl){suEl.remove();suEl=null;suKey='';card.classList.remove('g-needs-setup')}return}
+    if(!suEl){suEl=doc.createElement('div');suEl.className='g-su';hEl.insertAdjacentElement('afterend',suEl);card.classList.add('g-needs-setup')}
+    if(key===suKey)return;suKey=key;
+    if(off){suEl.innerHTML='<div class=g-su-h>This card is switched off</div><div class=g-sub>'+esc(off.title)+' is off. Switch it back on in the Cards card and this one works again.</div>'+
+      '<button type=button class="g-btn tint block" data-say="show the cards card">Open Cards</button>';return}
+    const need=s.items.filter(i=>!i.ok&&!i.optional).length;
+    suEl.innerHTML='<div class=g-su-h>Set up '+esc(s.title)+'</div><div class=g-sub>'+need+' thing'+(need===1?'':'s')+' to connect before this card can work.</div>'+suList(s.items)+
+      '<button type=button class="g-btn tint block" data-g=setup>Set this up with Hermes</button>'+
+      '<div class=g-su-note>Hermes walks you through it in the chat. Passwords and keys are typed into a vault card, never into the chat.</div>'}
+  function hints(){const card=front&&front.querySelector('.g-card');if(!card)return;
+    const want={},hid=G.set.hidden_sections||[];
+    if(G.setup&&!G.blocked)G.setup.items.forEach(i=>{if(!i.ok&&i.optional&&i.section&&hid.indexOf(i.section)<0&&!want[i.section])want[i.section]=i});
+    card.querySelectorAll('.g-sec-off').forEach(el=>{if(!want[el.dataset.sec]){el.classList.remove('g-sec-off');const h=el.querySelector(':scope>.g-hint');if(h)h.remove()}});
+    Object.keys(want).forEach(sec=>{if(!/^[a-z0-9_-]+$/i.test(sec))return;const i=want[sec];
+      card.querySelectorAll('[data-sec="'+sec+'"]').forEach(el=>{let h=el.querySelector(':scope>.g-hint');
+        if(!h){h=doc.createElement('button');h.type='button';h.className='g-hint';h.dataset.g='setup';el.appendChild(h);el.classList.add('g-sec-off')}
+        const html='<span><b>'+esc(i.label)+'</b>'+(i.why?' · '+esc(i.why):'')+'</span><i>Set up</i>';if(h._h!==html){h.innerHTML=html;h._h=html}})})}
+  G.on('click','[data-g=setup]',()=>{if(G.setup)G.askSetup(G.setup)});
 
   // ---- header + settings face (built around whatever the template rendered) ----
   let flip=null,front=null,back=null,setBox=null,cfg=null,scope='kind',saveT=null,pending={};
@@ -236,7 +280,7 @@
     let st=G.$('gSecStyle');if(!st){st=doc.createElement('style');st.id='gSecStyle';doc.head.appendChild(st)}
     st.textContent=(v.hidden_sections||[]).filter(s=>/^[a-z0-9_-]+$/i.test(s)).map(s=>'[data-sec="'+s+'"]{display:none!important}').join('');
     const p=PROF[v.refresh]||PROF.normal;if(p!==prof){prof=p;if(live&&!inflight)schedule()}
-    setFns.forEach(fn=>{try{fn(G.set)}catch(e){console.error(e)}})}
+    setFns.forEach(fn=>{try{fn(G.set)}catch(e){console.error(e)}});hints()}
   function applyCfg(c){if(!c||!c.schema)return;const own=cfg?scope:(c.own&&c.own.length?'card':'kind');cfg=c;scope=c.single?'kind':own;cv=String(c.v);
     Object.keys(pending).forEach(k=>{cfg.values[k]=pending[k]});applySettings(cfg.values);
     renderSettings()}

@@ -1,0 +1,79 @@
+<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<!--GLASS-->
+<style>
+.wrap{max-width:520px}
+.top{display:flex;align-items:center;gap:10px}
+.top .g-sub{flex:1;min-width:0;overflow-wrap:anywhere}
+.spin{width:13px;height:13px;border-radius:50%;border:2px solid color-mix(in srgb,var(--blue) 30%,transparent);border-top-color:var(--blue);animation:rot .7s linear infinite;display:inline-block;vertical-align:-2px;margin-right:6px}
+@keyframes rot{to{transform:rotate(360deg)}}
+.sec{margin-top:14px}
+html[data-density=compact] .sec{margin-top:9px}
+.sh{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:750;color:var(--mu);letter-spacing:.03em;text-transform:uppercase;margin:0 2px 7px}
+.sh i{width:7px;height:7px;border-radius:50%;flex:0 0 auto}
+.sh span{font-weight:650;opacity:.8}
+.it{padding:var(--g-rowpad) 12px;border-top:1px solid var(--g-edge-lo)}
+.it:first-child{border-top:0}
+.l1{display:flex;gap:8px;align-items:baseline;min-width:0}
+.from{flex:1;min-width:0;font-size:13.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.when{flex:0 0 auto;font-size:11px;color:var(--mu);font-variant-numeric:tabular-nums}
+.subj{font-size:13px;font-weight:600;line-height:1.3;margin-top:1px;overflow-wrap:anywhere}
+.sum{font-size:12.5px;color:var(--mu);line-height:1.4;margin-top:2px;overflow-wrap:anywhere}
+.why{font-size:11.5px;color:var(--mu);margin-top:4px;overflow-wrap:anywhere;opacity:.85}
+.acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.empty{display:flex;flex-direction:column;align-items:center;gap:8px;padding:26px 10px;text-align:center}
+.empty svg{width:38px;height:38px}
+.empty svg circle{fill:none;stroke:var(--green);stroke-width:2.3}
+.empty svg path{fill:none;stroke:var(--green);stroke-width:2.8;stroke-linecap:round;stroke-linejoin:round}
+.empty b{font-size:15px}.empty span{font-size:12.5px;color:var(--mu);line-height:1.4}
+.note{font-size:12px;color:var(--mu);line-height:1.4;margin-top:12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.err{color:var(--red);font-size:12.5px;margin-top:10px;line-height:1.4;overflow-wrap:anywhere}
+.hide{display:none!important}
+</style></head><body><div class="wrap g-stage"><div class="glass g-card g-in">
+<div class=top><div class=g-sub id=sub>Loading…</div><button type=button class="g-btn sm tint" id=go data-a=triage>Triage now</button></div>
+<div id=secs></div>
+<div class=note id=note></div>
+<div class=err id=err></div>
+</div></div>
+<!--GLASSJS-->
+<script>
+const {esc,$}=G;let S=null,D=null,busy={},lerr='';
+const BUCKETS=[['reply','Needs a reply','var(--orange)'],['read','To read','var(--blue)'],['fyi','FYI','var(--mu)'],['junk','Junk','var(--mu)']];
+const ago=t=>{const s=Math.max(0,((D&&D.now)||Date.now()/1000)-t);return s<90?'just now':s<3600?Math.round(s/60)+' min ago':s<86400?Math.round(s/3600)+'h ago':Math.round(s/86400)+'d ago'};
+const when=r=>{const d=new Date(r);if(!r||isNaN(d))return '';const same=d.toDateString()===new Date().toDateString();
+ return same?d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):d.toLocaleDateString([],{day:'numeric',month:'short'})};
+const who=f=>{f=String(f||'');return f.replace(/\s*<[^<>]*>\s*$/,'').replace(/^"|"$/g,'').trim()||f};      // "Sam <sam@example.com>" -> Sam
+async function go(a,body,key){if(busy[key||a])return;busy[key||a]=1;lerr='';render();let t='';
+ try{t=await G.post(a,body||{},{quiet:true})}catch(e){lerr=e.message}
+ delete busy[key||a];G.refresh(true);return t}
+G.on('click','[data-a=triage]',()=>go('triage'));
+G.on('click','[data-a=stop]',()=>go('stop'));
+G.on('click','[data-a=restore]',()=>go('restore'));
+G.on('click','[data-done]',el=>go('dismiss',{id:el.dataset.done},'i'+el.dataset.done));
+G.on('click','[data-draft]',async el=>{const t=await go('draft',{id:el.dataset.draft},'i'+el.dataset.draft);if(t)G.toast('Draft card sent to the chat')});
+function itemHtml(it){const b=busy['i'+it.id],dr=it.drafted;
+ return '<div class=it data-k="'+esc(it.id)+'"><div class=l1><span class=from>'+esc(who(it.from))+'</span><span class=when>'+esc(when(it.received))+'</span></div>'+
+  '<div class=subj>'+esc(it.subject)+'</div>'+(it.summary?'<div class=sum>'+esc(it.summary)+'</div>':'')+
+  (it.why&&G.set.show_why!==false?'<div class=why>'+esc(it.why)+'</div>':'')+
+  '<div class=acts>'+(it.can_reply&&S.can_draft?'<button type=button class="g-btn sm'+(dr?'':' tint')+'" data-draft="'+esc(it.id)+'"'+(b?' disabled':'')+'>'+
+    (dr==='sent'?'Replied ✓ · draft again':dr==='draft'||dr==='approved'?'Show the draft':'Draft reply')+'</button>':'')+
+  '<button type=button class="g-btn sm ghost" data-done="'+esc(it.id)+'"'+(b?' disabled':'')+'>Done</button></div></div>'}
+function render(){if(!S)return;const run=S.status==='running',items=S.items||[],junk=G.set.show_junk===true;
+ const shown=items.filter(i=>junk||i.category!=='junk'),nj=items.length-shown.length;
+ $('sub').innerHTML=run?'<i class=spin></i>'+esc(S.step?'Reading your inbox · '+S.step:'Reading your inbox…'):
+  esc(S.ts?(shown.length?shown.length+' unread to look at':'Inbox triaged')+' · '+ago(S.ts):'Not triaged yet');
+ const g=$('go');g.disabled=!!busy.triage;g.textContent=run?'Stop':'Triage now';g.dataset.a=run?'stop':'triage';g.className='g-btn sm'+(run?'':' tint');
+ let h='';
+ BUCKETS.forEach(b=>{const L=shown.filter(i=>i.category===b[0]);if(!L.length)return;
+  h+='<div class=sec data-sec="'+b[0]+'"><div class=sh><i style="background:'+b[2]+'"></i>'+b[1]+'<span>'+L.length+'</span></div><div class=g-pane>'+L.map(itemHtml).join('')+'</div></div>'});
+ if(!h)h=!S.ts?'<div class=empty><b>'+(run?'First triage under way':'Nothing triaged yet')+'</b><span>'+(run?'Hermes is reading your unread mail. Nothing is sent, archived or marked as read.':
+    'Tap Triage now and Hermes sorts your unread mail with '+esc(S.mail_tool||'its mail tool')+'. Read-only: nothing is sent, archived or marked as read.')+'</span></div>'
+   :'<div class=empty><svg viewBox="0 0 36 36"><circle cx=18 cy=18 r=15.5 /><path d="M11 18.5l4.5 4.5L25 13.5"/></svg><b>Nothing needs you</b><span>No unread mail left to look at.</span></div>';
+ G.patch($('secs'),h);
+ const bits=[];if(nj)bits.push(nj+' junk hidden');if(S.hidden)bits.push(S.hidden+' marked done');
+ G.patch($('note'),(bits.length?'<span>'+bits.join(' · ')+'</span>':'')+(S.hidden?'<button type=button class=g-link data-a=restore>Show again</button>':''));
+ $('note').classList.toggle('hide',!bits.length);
+ $('err').textContent=lerr||(S.error&&!run?S.error:'')}
+G.onSettings(render);
+G.every(30000,render);
+G.live({interval:2000,onData(d,st){D=d;if(st){S=st;render()}},floor:()=>!!S&&S.status==='running'});
+</script></body></html>

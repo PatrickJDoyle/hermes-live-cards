@@ -2,11 +2,19 @@
 
 Sections, each shown only if its source actually answers:
  1. Waiting on you: hub.collect_waiting() (every app's waiting() hook + generic job cards), grouped per app.
- 2. Calendar (optional): config "today.calendar_command" is any command that prints a JSON list of today's
-    events, either Google-Calendar-shaped ({summary, start:{dateTime|date}, end, location}) or simple
-    ({title, time, where}). Not configured -> section hidden. Run read-only, cached 10 min.
+ 2. Calendar (optional), from either of:
+    - a calendar feed (ICS): the private "secret address in iCal format" every calendar service offers. It is a
+      bearer link, so it is saved through a vault card (kind secret, origin ICS_ORIGIN), never typed in chat or
+      written to config. Read by ics.py: repeating events included.
+    - config "today.calendar_command" (config.json only): any command that prints a JSON list of today's events,
+      either Google-Calendar-shaped ({summary, start:{dateTime|date}, end, location}) or simple ({title, time, where}).
+    Read-only, cached 10 min.
  3. Plugin sections: every app's today_sections() hook.
- 4. Weather (optional): Open-Meteo for config "location" {name, lat, lon}. No location -> hidden.
+ 4. Weather (optional): Open-Meteo for a place: config "location" {name, lat, lon}, or what guided setup saved
+    (place, lat, lon).
+
+Calendar and location are optional REQUIRES: without one, that section shrinks to a one-line "Set up" hint
+(drawn by the shared runtime) and the rest of the card works.
 
 Calendar and weather are stale-while-revalidate: state() never waits for them. It returns what it has and
 refreshes in the background, both sources in parallel.
@@ -16,12 +24,16 @@ import asyncio, json, shlex, time, zlib
 from datetime import datetime
 from aiohttp import web, ClientTimeout
 import hub
+import ics
 
 KINDS = ["today"]
+TIER = "recommended"
+TITLE = "Today"
+BLURB = "What's waiting on you, your calendar and the weather."
 CID = "today"
 ICON = "☀️"
-TCFG = hub.CFG.get("today") or {}
-LOC = hub.CFG.get("location") or {}
+ICS_ORIGIN = "https://calendar-feed.invalid"     # vault entry that holds the calendar feed link (not a real site)
+ICS_MAX = 3 * 1024 * 1024
 SECTIONS = [["waiting", "Waiting on you"], ["calendar", "Calendar"], ["extras", "Sections from other cards"], ["weather", "Weather"]]
 SETTINGS = [
     {"id": "greeting_name", "label": "Name in the greeting", "type": "text", "default": "", "max_len": 30, "placeholder": "e.g. Sam", "group": "Today"},
@@ -30,27 +42,60 @@ SETTINGS = [
     {"id": "calendar_limit", "label": "Calendar events shown", "type": "number", "default": 8, "min": 3, "max": 20, "step": 1, "group": "Today"},
 ]
 
+SETUP = [
+    {"id": "place", "label": "Place name for the weather", "hint": "e.g. Home", "type": "text"},
+    {"id": "lat", "label": "Latitude", "hint": "decimal degrees, e.g. 48.85", "type": "number"},
+    {"id": "lon", "label": "Longitude", "hint": "decimal degrees, e.g. 2.35", "type": "number"},
+]
+
+
+def _loc():
+    """Where the weather is for: config "location", overlaid by what guided setup saved. Read at use time."""
+    base = hub.CFG.get("location")
+    loc = dict(base) if isinstance(base, dict) else {}
+    c = hub.conf("today")
+    for k, to in (("place", "name"), ("lat", "lat"), ("lon", "lon")):
+        if c.get(k) not in (None, ""):
+            loc[to] = c[k]
+    return loc
+
+
+def _has_location():
+    loc = _loc()
+    try:
+        lat, lon = float(loc.get("lat")), float(loc.get("lon"))
+    except (TypeError, ValueError):
+        return False
+    return -90 <= lat <= 90 and -180 <= lon <= 180 and not (lat == 0 and lon == 0)
+
+
+async def _has_calendar():
+    return bool(hub.conf("today").get("calendar_command")) or await hub.has_secret(ICS_ORIGIN)
+
+
+REQUIRES = [
+    {"id": "calendar", "label": "Calendar", "optional": True, "section": "calendar", "check": _has_calendar,
+     "why": "Shows today's events here.",
+     "how": "Save the calendar's private ICS feed link through a vault card (card_vault kind=secret, "
+            "origin=https://calendar-feed.invalid, label 'Calendar feed link'). Never paste the link in chat."},
+    {"id": "location", "label": "Weather location", "optional": True, "section": "weather", "check": _has_location,
+     "why": "Shows the forecast for where you are.",
+     "how": "Ask which town, look up its latitude and longitude, then card_setup set today place, lat, lon."},
+]
+
 try:
     from zoneinfo import ZoneInfo
     TZ = ZoneInfo(hub.CFG["timezone"]) if hub.CFG.get("timezone") else None
 except Exception:
     TZ = None
 
-CACHE = {"calendar": {"ts": 0, "data": None, "error": None, "busy": False},
-         "weather": {"ts": 0, "data": None, "error": None, "busy": False}}
+CACHE = {"calendar": {"ts": 0, "data": None, "error": None, "busy": False, "key": None},
+         "weather": {"ts": 0, "data": None, "error": None, "busy": False, "key": None}}
 CAL_TTL, WX_TTL = 600, 1800  # 10 min, 30 min
 
 
 def now_local():
     return datetime.now(TZ) if TZ else datetime.now().astimezone()
-
-
-def _has_location():
-    try:
-        lat, lon = float(LOC.get("lat")), float(LOC.get("lon"))
-    except (TypeError, ValueError):
-        return False
-    return not (lat == 0 and lon == 0)
 
 
 # ---------------- 1. waiting on you ----------------
@@ -71,7 +116,7 @@ async def waiting_section():
 
 # ---------------- 2. calendar (optional, any command) ----------------
 async def _run_calendar():
-    cmd = TCFG.get("calendar_command")
+    cmd = hub.conf("today").get("calendar_command")
     args = cmd if isinstance(cmd, list) else shlex.split(str(cmd))
     args = [str(hub.xpath(a)) if a.startswith(("~", "$")) else a for a in args]
     p = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
@@ -102,16 +147,45 @@ def _norm_event(ev):
             "where": ev.get("location") or "", "sort": s}
 
 
+async def _fetch_feed():
+    """The calendar feed's text. The link comes from the vault at the moment of use and is never logged, cached or
+    put in an error message."""
+    sec = await hub.get_secret(ICS_ORIGIN)
+    url = str((sec or {}).get("password") or "").strip()
+    if url.lower().startswith("webcal://"):
+        url = "https://" + url[9:]
+    if not url.lower().startswith("https://") and not (url.lower().startswith("http://") and hub.conf("today").get("allow_http_feed") is True):
+        raise RuntimeError("the saved calendar link isn't an https:// (or webcal://) link. Save it again from a vault card.")
+    try:
+        async with hub.http().get(url, timeout=ClientTimeout(total=20), allow_redirects=True) as r:
+            if r.status >= 300:
+                raise RuntimeError(f"the calendar feed answered {r.status}. The link may have been reset: save the new one.")
+            raw = await r.content.read(ICS_MAX + 1)
+    except RuntimeError:
+        raise
+    except Exception as e:      # aiohttp errors can quote the URL: keep only the kind of failure
+        raise RuntimeError(f"couldn't reach the calendar feed ({type(e).__name__})")
+    if len(raw) > ICS_MAX:
+        raise RuntimeError("the calendar feed is too large to read")
+    text = raw.decode("utf-8", "replace")
+    if "BEGIN:VCALENDAR" not in text[:4000].upper():
+        raise RuntimeError("that link didn't return a calendar (ICS) feed")
+    return text
+
+
 async def _load_calendar():
-    out = [e for e in (_norm_event(ev) for ev in await _run_calendar()) if e]
-    out.sort(key=lambda x: x["sort"])
-    return out
+    if hub.conf("today").get("calendar_command"):
+        out = [e for e in (_norm_event(ev) for ev in await _run_calendar()) if e]
+        out.sort(key=lambda x: x["sort"])
+        return out
+    return await hub.off_loop(ics.events_on, await _fetch_feed(), now_local().date(), TZ)
 
 
 # ---------------- 4. weather ----------------
 async def _load_weather():
     tzq = hub.CFG.get("timezone") or "auto"
-    url = (f"https://api.open-meteo.com/v1/forecast?latitude={float(LOC['lat'])}&longitude={float(LOC['lon'])}"
+    loc = _loc()
+    url = (f"https://api.open-meteo.com/v1/forecast?latitude={float(loc['lat'])}&longitude={float(loc['lon'])}"
            "&current=temperature_2m,weather_code&hourly=temperature_2m,precipitation_probability,weather_code"
            "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code"
            f"&timezone={tzq.replace('/', '%2F')}&forecast_days=2")
@@ -143,11 +217,14 @@ async def _refresh(name, loader):
         hub._STATE.pop(CID, None)
 
 
-def _source(name, enabled, loader, ttl):
-    """Stale-while-revalidate: return the cache now; if it is old, refresh it in the background (single-flight)."""
+def _source(name, enabled, loader, ttl, key=None):
+    """Stale-while-revalidate: return the cache now; if it is old, refresh it in the background (single-flight).
+    `key` says what the cache is for (which place, which kind of calendar): a new key drops the old data."""
     if not enabled:
         return None
     c = CACHE[name]
+    if c["key"] != key:
+        c.update(key=key, ts=0, data=None, error=None)
     if time.time() - c["ts"] > ttl and not c["busy"]:
         c["busy"] = True
         hub.spawn(_refresh(name, loader), app="today")
@@ -156,14 +233,16 @@ def _source(name, enabled, loader, ttl):
 
 # ---------------- aggregate state ----------------
 async def state(cid, m):
-    cal = _source("calendar", bool(TCFG.get("calendar_command")), _load_calendar, CAL_TTL)
-    wx = _source("weather", _has_location(), _load_weather, WX_TTL)
+    loc = _loc()
+    cal = _source("calendar", await _has_calendar(), _load_calendar, CAL_TTL,
+                  key="cmd" if hub.conf("today").get("calendar_command") else "feed")
+    wx = _source("weather", _has_location(), _load_weather, WX_TTL, key=f"{loc.get('lat')},{loc.get('lon')}")
     payload = {
         "date": now_local().strftime("%A %-d %B"),
         "waiting": await waiting_section(),
         "calendar": None if cal is None else {"events": cal["data"] or [], "error": cal["error"] if cal["data"] is None else None},
         "sections": await hub.collect_today_sections(),
-        "weather": None if wx is None else {"data": wx["data"], "error": wx["error"], "place": LOC.get("name") or "Weather"},
+        "weather": None if wx is None else {"data": wx["data"], "error": wx["error"], "place": loc.get("name") or "Weather"},
     }
     payload["v"] = zlib.crc32(json.dumps(payload, sort_keys=True, default=str).encode())
     return payload
