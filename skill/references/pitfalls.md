@@ -45,6 +45,8 @@
 - Headless Chrome ignores input to a background tab: `Page.bringToFront` + focus emulation before each tap.
 - "Phone size" emulation outlives the CDP session: always restore (zero override, clear, touch off) on hand-back and on every tab switch.
 - Take the page's origin from `Page.getNavigationHistory`, not from script in the page, before filling a credential.
+- Compare origins as (scheme, host, port) with the default port filled in, never as strings: `https://shop.example:443` is `https://shop.example`, and `https://shop.example@evil.example` is `evil.example`.
+- Script the hub injects into a page (finding the login fields) runs in an isolated world (`Page.createIsolatedWorld` + `Runtime.evaluate` with its `contextId`). In the page's own world the page can replace `querySelectorAll` or `focus` and watch or misdirect it. No isolated world, no script: never fall back.
 
 ## Visual QA
 - Browser tools usually block loopback and tailnet addresses, so a `file://` copy of a card shows a red dot. Use the repo's browser tests: they serve real cards from a throwaway hub and stub the state (`tests/browser_test.js`, `CARD_SHOTS=dir` saves screenshots).

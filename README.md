@@ -12,11 +12,11 @@ one small service on your Hermes box that your phone reaches only over your priv
 **Core** (always on)
 
 - **Job cards**: live steps and progress for long tasks, with Stop, "tell the agent" steering, and inline approvals and answers. Hermes' own approval and clarify prompts (stock `approvals.mode: smart`) are answered from the card.
-- **Needs-you inbox**: everything waiting on you, from every card, in one swipeable stack. Optionally every Hermes approval too (see "Hermes-wide approvals").
+- **Needs-you inbox**: everything waiting on you, from every card, in one swipeable stack. You can decline, discard or cancel from it; anything that reaches the outside world (send, dial, buy, deploy, approve) is one tap on **Open card** away, in the card that owns it. Optionally every Hermes approval too (see "Hermes-wide approvals").
 - **Vault card**: type a password, token or payment card into a one-shot card; it goes straight into the Hermes vault, never through the chat.
-- **Calls**: Hermes makes a phone call for you. You see who it will call, the opening line and an editable brief; nothing dials until you tap Dial. Then a live transcript, questions you answer with a tap, "tell the agent", Take over, Hang up, and a summary at the end. The call always opens by saying it is an AI assistant calling on your behalf. Uses Twilio and ElevenLabs Conversational AI behind a small adapter, so another voice provider can be added.
+- **Calls**: Hermes makes a phone call for you. You see who it will call, the fixed AI disclosure, an opening line you can edit and an editable brief; nothing dials until you tap Dial. Then a live transcript, questions you answer with a tap, "tell the agent", Take over, Hang up, and a summary at the end. The call always opens by saying it is an AI assistant calling on your behalf. Uses Twilio and ElevenLabs Conversational AI behind a small adapter, so another voice provider can be added. Calls needs accounts most people don't have, so it stays out of the way until you set it up: the Cards card shows one line, "Calls: phone calls on your behalf (needs Twilio + ElevenLabs)", with a Set up button, and it appears by itself once those are connected.
 - **Cards**: the card store. Every card with what it does, what it still needs, and a switch.
-- **Browser takeover** (off until you opt in on the server): see and drive your agent's real browser from your phone to solve a captcha or 2FA, fill a login from the vault without typing it, then hand back. The agent's own browser tools are paused while you hold control.
+- **Browser takeover** (off until you opt in on the server): see and drive your agent's real browser from your phone to solve a captcha or 2FA, fill a login from the vault without typing it, then hand back. Every one of the agent's browser tools is blocked while you hold control.
 
 **Recommended** (on at install)
 
@@ -24,7 +24,7 @@ one small service on your Hermes box that your phone reaches only over your priv
 - **Routines**: your Hermes scheduled jobs with ok/failed history, Run now and Pause, and a push when one fails.
 - **Library**: search and preview the files your agent made (Markdown, PDF, CSV, Excel, images, HTML).
 - **Draft card**: every email or reply as an editable draft (To, Cc, Subject, body, attachments). Send *is* the approval.
-- **Email triage**: your unread mail sorted into "needs a reply", "to read", "FYI" and "junk" by your own Hermes, with a draft reply one tap away. It only reads; replies go through a Draft card.
+- **Email triage**: your unread mail sorted into "needs a reply", "to read", "FYI" and "junk" by your own Hermes, with a draft reply one tap away. The triage run can only call read-only mail tools (enforced by the plugin, see Security); replies go through a Draft card.
 
 **Extras** (off until you switch them on in the Cards card)
 
@@ -32,15 +32,14 @@ one small service on your Hermes box that your phone reaches only over your priv
 - **Deploys**: watch deploys (Coolify and GitHub Actions to start with), get a push when one fails, roll back with an approval.
 - **Server health**: disk, memory and services for this machine and any SSH hosts you add, with fix buttons behind an approval.
 - **Hermes update**: check for an update, approve it, run it, and roll back if needed.
-- **Claude usage**: your Claude plan usage and when the limits reset.
 
 **On every card**
 
-- **Approval before the outside world**: before your agent sends, buys, posts, books, dials, deploys or deletes anything, you get a card. Nothing happens until you tap, and the agent cannot tap for you.
+- **Approval before the outside world**: before your agent sends, buys, posts, books, dials, deploys or deletes anything, you get a card. Nothing happens until you tap, and the agent's tools cannot tap for you (see "Security model" for exactly what that covers).
 - **"Set up" instead of an error**: a card that still needs something (an account, a connection, a key) shows a short checklist with a tick or cross per item and why it is needed, plus a **Set this up with Hermes** button. Your agent then walks you through it in the chat, step by step. Secrets you type during setup go into a vault card, never the chat. Optional parts degrade on their own: Today without a calendar just shows a "connect calendar" hint in that section.
 - **A header and settings on every card**: a live dot, "updated 5s ago", and a cog that flips the card over to its settings: density, accent colour, which sections show, push rules, mute, refresh rate, per-card options, and "Ask Hermes to change this card…".
 - **A battery governor**: a card polls at full speed only while you use it, then slows, then stops. Thirty old cards in a chat cost nothing.
-- **Fold away**: once you've sent a few more messages (5 by default, 1 for a finished card), a card folds to its header and makes no requests at all. Tap it to open it again.
+- **Fold away**: once you've sent a few more messages (5 by default, 1 for a finished card), a card folds to its header and makes no requests at all. Tap it to open it again. Open a card like Today again and only the newest copy is live; the older ones stay folded.
 - **Build your own**: one Python file plus one HTML template per card. See [`examples/hello`](examples/hello).
 
 ## Requirements
@@ -49,8 +48,10 @@ one small service on your Hermes box that your phone reaches only over your priv
 - **Tailscale** on that server and on the phone or computer you chat from, with MagicDNS and HTTPS certificates enabled.
 - Python 3.9+ on the server (the installer adds `aiohttp` if it's missing).
 - Optional: Hermes' API server (`API_SERVER_KEY`) for background-run job cards, Email triage and for Routines over HTTP;
-  the Hermes vault for vault cards and for the API tokens other cards use; the Hermes mobile connector for phone
-  pushes (`hermes send -t push`).
+  the Hermes vault for vault cards and for the API tokens other cards use; the official
+  `hermes-mobile-app-connector` plugin (installed by default on Hermes 0.23.6+) with a paired phone for phone pushes
+  (`hermes send -t push`). Without it the installer says "push unavailable" and so does each card; set
+  `"push_target"` in cardhub's `config.json` to use another `hermes send` target, or a list to try in order.
 - Per card, only if you use it: a Twilio number and an ElevenLabs agent (Calls), a mail connection in your Hermes
   (Email triage), a calendar feed (Today), a Coolify or GitHub token (Deploys). The installer tells you which cards
   are ready and what the others need; each card's Set up face walks you through the rest.
@@ -60,25 +61,35 @@ one small service on your Hermes box that your phone reaches only over your priv
 Paste the prompt in [`INSTALL_PROMPT.md`](INSTALL_PROMPT.md) into a chat with your own Hermes. It clones this repo,
 runs the installer, and posts a demo card to prove it works.
 
-Or by hand, on the Hermes server, from a clone of this repository:
+Or by hand, on the Hermes server, from a clone of https://github.com/PatrickJDoyle/hermes-live-cards:
 
 ```bash
-./install.sh                    # add --enable-takeover to opt in to browser takeover
-hermes plugins enable live-cards   # if the installer couldn't do it for you; then restart Hermes
+./install.sh                       # add --enable-takeover to opt in to browser takeover; --check only looks
+hermes plugins enable live-cards   # answer y: see below. Then restart Hermes
 ```
 
-The installer is idempotent: re-run it to upgrade. It keeps your keys, ports and config. Remove everything with
-`~/.hermes/cardhub/uninstall.sh`.
+**The one step the installer can't do for you.** Hermes grants a plugin's capabilities (`conversation.cards`, which
+lets the plugin post a card into your chat without a model turn) only when you answer a prompt at a terminal; there
+is no flag or setting for it. If the installer ran without a terminal (for example from a chat), it switches the
+plugin on and ends with "One step left" and that exact command for you to run once. Until you do, cards still work;
+the ones the hub sends by itself arrive as phone pushes instead.
 
-At the end it prints, per card, **ready** or **needs setup** with the reason, for example:
+The installer is idempotent: re-run it to upgrade. It keeps your keys, ports and config. Remove everything with
+`~/.hermes/cardhub/uninstall.sh`. It finds Hermes' Python whether `hermes` is a console script or a `#!/bin/sh`
+wrapper. The service is always installed with its systemd sandbox: if the hardened unit will not start on your
+machine the installer stops and shows systemd's reason instead of quietly installing an unsandboxed one
+(`--no-sandbox` is the explicit opt-out).
+
+At the end it prints a `push:` line (available, or unavailable and why) and, per card, **ready** or **needs setup**
+with the reason, for example:
 
 ```
 ==> Cards
-  core         Calls               needs setup
-                                     - Twilio account: Places the call, and lets you hang up or take it over.
   core         Needs you           ready
   recommended  Today               ready
                                      - optional, Calendar: Shows today's events here.
+  recommended  Email triage        needs setup
+                                     - A mail connection in Hermes: Hermes reads your unread mail with its own mail tool.
   extra        Price watch         off (switch it on in the Cards card)
 ```
 
@@ -93,15 +104,25 @@ It installs three things:
 ## Security model
 
 - **Tailnet only.** The service listens on `127.0.0.1` and is published only through `tailscale serve`. Nothing is exposed to the internet.
-- **Every card has its own token.** A card file contains one credential: an HMAC of that card's id. It opens that card's state and buttons and nothing else. It cannot start agent runs, create cards, read another card, read files, or reload code. Someone who extracts the token from one card gets that one card.
+- **Every card has its own token.** A card file contains one credential: an HMAC of that card's id. It opens that card's state and buttons and nothing else. It cannot start agent runs, create cards, read another card, read files, or reload code. Someone who extracts the token from one card gets that one card. The inbox is no exception: it never receives another card's token.
 - **The admin key never leaves the box.** Starting runs, creating cards and reloading apps need a separate admin key that only local scripts and the plugin read from `config.json` (mode 0600). It is never written into a card, never shown to the model, and is refused on any request that came through the tailnet proxy.
 - **Everything is authenticated.** Every route except `GET /health` checks a token with a constant-time compare, reads included.
 - **Cards can't be turned against you.** Card content is escaped, buttons are bound with `data-*` attributes (no inline handlers), and each card carries a Content-Security-Policy that only lets it talk to your hub.
-- **Private files.** Card files, card state and config are mode 0600. The service runs as the user who owns your Hermes home, not as root (unless your Hermes itself runs as root), with systemd sandboxing.
-- **Approval before the outside world.** Anything that sends, buys, posts, dials, deploys, fixes or deletes waits for your tap. Rejecting means nothing happens. Those approvals need the card's own token, so the agent (which holds the admin key) cannot approve its own request.
-- **Secrets never touch the chat.** Vault cards send what you type straight to the Hermes vault with a single-use form token. API tokens that cards use (Twilio, ElevenLabs, GitHub, …) are saved the same way and read from the vault only at the moment of use, and only ever sent to the site they were saved for. "Fill from vault" in a takeover shows you labels only; the password goes from the vault to the page on the server, and only on the exact site it was saved for.
+- **Private files.** Card files, card state and config are mode 0600. The service runs as the user who owns your Hermes home, not as root (unless your Hermes itself runs as root), with systemd sandboxing that the installer never drops silently.
+- **Approval before the outside world.** Anything that sends, buys, posts, dials, deploys, fixes, pins an SSH host or changes a schedule waits for your tap in the card that owns it. Rejecting means nothing happens. Those actions need that card's own token: the admin key, the plugin's tools and the inbox are all refused.
+- **Setup values that steer a call or a token need your tap as well.** Hermes can propose your phone number, a voice agent id or a service address during setup, but it only takes effect when you tap Confirm on a face that shows the old value next to the new one.
+- **Secrets never touch the chat.** Vault cards send what you type straight to the Hermes vault with a single-use form token. API tokens that cards use (Twilio, ElevenLabs, GitHub, …) are stored apart from website logins, read from the vault only at the moment of use, and only ever sent to the exact site they were saved for. "Fill from vault" in a takeover never offers an API token; it shows you labels only, and the password goes from the vault to the page on the server, only on the exact site it was saved for.
+- **Email triage can only read.** The run it starts may call read-only mail tools and nothing else; the plugin refuses every other tool for that run, and triage does not run at all if that guard is not in place.
 - **Calls say what they are.** Every call opens with "this is an AI assistant calling on behalf of …". The service adds that itself and refuses to dial if the voice agent would not let it.
 - **Switching cards on is safe to do from a card** because every outside-world action a card can take has its own approval stage. **Takeover is the exception:** it is off by default and can only be turned on on the server (`./install.sh --enable-takeover`), never from a card or the card store. No security setting appears in a card's cog.
+
+**What this does and does not protect against.** Hermes, its shell tool and this service all run as one OS user on your box.
+The rules above hold against the agent using its tools, including an agent that has been talked into something by a
+web page or an email: it has no tool that can tap, dial, send or approve. They do not hold against a process that
+runs arbitrary commands as that user and sets out to attack the machine it is on: it can read the same files the
+service reads (the keys in `config.json`, any card file) and can reach the vault the way Hermes does. Nothing on a
+single-user box can prevent that, and this project does not claim to. Hermes' own approval for shell commands is the
+control for that path; if you have switched it off, you are trusting the model with everything that user can do.
 
 Details and the threat model: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
@@ -117,7 +138,9 @@ security:
 ```
 
 This is your choice and the installer never sets it. If the card service is down, Hermes denies (its default) rather
-than running the command.
+than running the command. Allowing is a tap in the approval's own card; the inbox can only deny. The transport (and
+cards posted without a model turn) need Hermes' default `plugins.isolation: in_process`; under
+`plugins.isolation: host` the plugin still loads and everything else works, with those two switched off.
 
 ## How it works
 
@@ -130,9 +153,10 @@ and [`skill/references/building-apps.md`](skill/references/building-apps.md) to 
 ```bash
 python3 -m unittest discover -s tests -v     # service, protocol, plugin, security (needs aiohttp)
 tests/clean_machine_test.sh                  # full install / re-install / uninstall in a throwaway Docker container
+cd tests && npm i                            # once: playwright-core, for the browser tests
 ```
 
-The browser tests (battery governor, XSS, layout, settings, the Set up faces, the card store, the Calls card) run
+The browser tests (battery governor, fold away, XSS, layout, settings, the Set up and confirm faces, the card store, the Calls card) run
 when Node, `playwright-core` and a Chromium are available; see [`tests/README.md`](tests/README.md). Nothing in the
 tests places a call, sends an email or reaches a real account: Twilio, ElevenLabs, the mail run, deploy providers and
 shops are all stubs on 127.0.0.1.

@@ -14,6 +14,8 @@
 .open{padding:10px 12px;font-size:13.5px;line-height:1.4;overflow-wrap:anywhere}
 .open small{display:block;font-size:11.5px;color:var(--mu);margin-top:4px;line-height:1.35}
 textarea#brief{min-height:120px;resize:vertical;line-height:1.4}
+textarea#opening{min-height:52px;resize:vertical;line-height:1.4}
+.opt-l{font-style:normal;font-weight:500;text-transform:none;letter-spacing:0;color:var(--mu);margin-left:4px}
 .acts{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}.acts .g-btn{flex:1}
 .acts [data-sec]{flex:1;display:flex;min-width:0}.acts [data-sec].g-sec-off{flex:1 1 100%}.acts .g-hint{margin-top:0}
 .note{font-size:12px;color:var(--mu);margin-top:8px;line-height:1.4;text-align:center}
@@ -39,7 +41,8 @@ textarea#brief{min-height:120px;resize:vertical;line-height:1.4}
 <div class=top><span class="g-dot" id=dot style="background:#8e8e93"></span><span class=g-sub id=sub>Loading…</span><span class=tm id=tm></span></div>
 <div class=who><span class=av>📞</span><div><b id=name></b><span id=num></span></div></div>
 <div id=appr class=hide>
- <div class=f><span class=g-label>It will open with</span><div class="open g-inset"><span id=opening></span><small>The AI always says what it is. This line can't be removed.</small></div></div>
+ <div class=f><span class=g-label>It will open with</span><div class="open g-inset"><span id=disclosure></span><small>The AI always says what it is. This line is fixed and can't be changed or removed.</small></div></div>
+ <div class=f><span class=g-label>Then it says <em class=opt-l>suggested by Hermes, yours to edit</em></span><textarea id=opening class=g-input maxlength=300 rows=2 placeholder="Optional: one sentence about why it is calling"></textarea></div>
  <div class=f><span class=g-label>Brief</span><textarea id=brief class=g-input maxlength=2000></textarea></div>
  <div class=warn id=warn></div>
  <div class=acts><button type=button class="g-btn sm ghost" id=bCancel data-a=cancel>Cancel</button><button type=button class="g-btn green" id=bDial data-a=dial>Dial</button></div>
@@ -63,12 +66,12 @@ const OUT={completed:'Call finished',"no-answer":'No answer',busy:'Line busy',fa
 const fmt=s=>{s=Math.max(0,Math.round(s));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
 const err=m=>{$('err').textContent=m||''};
 async function go(a,b,o){if(busy)return null;busy=true;err('');let t=null;try{t=await G.post(a,b,o)}catch(e){err(/fetch|network/i.test(e.message)?"Couldn't reach the card service. Is Tailscale on?":e.message)}busy=false;return t}
-$('brief').addEventListener('input',()=>{dirty=true;clearTimeout(saveT);saveT=setTimeout(save,900)});
-async function save(){clearTimeout(saveT);if(busy||!dirty||!S||S.status!=='draft')return;const v=$('brief').value;
- try{await G.post('save',{brief:v},{quiet:true});if($('brief').value===v)dirty=false}catch(e){}}
+['brief','opening'].forEach(id=>$(id).addEventListener('input',()=>{dirty=true;clearTimeout(saveT);saveT=setTimeout(save,900)}));
+async function save(){clearTimeout(saveT);if(busy||!dirty||!S||S.status!=='draft')return;const v=$('brief').value,o=$('opening').value;
+ try{await G.post('save',{brief:v,opening:o},{quiet:true});if($('brief').value===v&&$('opening').value===o)dirty=false}catch(e){}}
 async function dial(){if(busy)return;err('');if(!$('brief').value.trim()){err('Write what the call should achieve first.');return}
  if(G.set.confirm_dial&&Date.now()-armed>4000){armed=Date.now();$('bDial').textContent='Tap again to dial';setTimeout(()=>{if(!busy&&S&&S.status==='draft')$('bDial').textContent='Dial'},4000);return}
- clearTimeout(saveT);$('bDial').textContent='Dialling…';const t=await go('dial',{brief:$('brief').value},{quiet:true});dirty=false;armed=0;$('bDial').textContent='Dial';
+ clearTimeout(saveT);$('bDial').textContent='Dialling…';const t=await go('dial',{brief:$('brief').value,opening:$('opening').value},{quiet:true});dirty=false;armed=0;$('bDial').textContent='Dial';
  if(t==='empty brief')err('Write what the call should achieve first.');G.refresh(true)}
 function say(id,action){const el=$(id),v=el&&el.value.trim();if(!v)return;el.value='';go(action,{text:v}).then(t=>{if(t==='queued')G.toast('The agent gets it at its next check-in');else if(t==='not delivered')err("That couldn't be passed to the call.")})}
 G.on('click','[data-a]',el=>{const a=el.dataset.a;
@@ -92,7 +95,8 @@ function render(){if(!S)return;const st=S.status,live=LIVE.includes(st),over=OVE
  $('dot').className='g-dot'+(live?' live':'');$('dot').style.background=st==='draft'||S.question?'var(--orange)':st==='live'?'var(--green)':live?'var(--blue)':st==='failed'||S.outcome==='failed'?'var(--red)':'#8e8e93';
  $('tm').textContent=st==='live'&&S.answered?fmt(now-S.answered):over&&S.duration?fmt(S.duration):'';
  $('appr').classList.toggle('hide',st!=='draft');
- if(st==='draft'){$('opening').textContent='“'+(S.opening||'')+'”';
+ if(st==='draft'){$('disclosure').textContent='“'+(S.disclosure||'')+'”';
+  if(!dirty&&document.activeElement!==$('opening')&&$('opening').value!==(S.opening||''))$('opening').value=S.opening||'';
   if(!dirty&&document.activeElement!==$('brief')&&$('brief').value!==(S.brief||''))$('brief').value=S.brief||'';
   $('warn').textContent=S.note||'';$('warn').classList.toggle('hide',!S.note)}
  const tr=live||(st==='ended'&&S.outcome!=='dry-run'&&lines.some(l=>l.c!=='sys')&&(showTr||G.set.transcript_open===true));
@@ -123,5 +127,5 @@ G.every(1000,()=>{if(S&&S.status==='live')render()});
 G.live({interval:1500,
  onData(d,st){(d.events||[]).forEach(addEv);if(d.now)skew=d.now-Date.now()/1000;if(st)S=st;render()},
  done:(d,st)=>!!st&&OVER.includes(st.status),
- floor:(d)=>!!S&&(LIVE.includes(S.status)||S.status==='draft')});
+ floor:(d)=>!S?false:LIVE.includes(S.status)?'work':S.status==='draft'});
 </script></body></html>

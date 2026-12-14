@@ -2,9 +2,15 @@
 
 One card per call, created by the agent (POST /x/calls/new, admin; the plugin's card_call tool):
 
-  approval   who is being called, the opening line, and an editable brief. Dial / Cancel.
+  approval   who is being called, the fixed AI disclosure, what the AI says next (the agent's suggestion, shown
+             on its own and editable), and an editable brief. Dial / Cancel.
              NOTHING is dialled until Dial is tapped, and `dial` only works with the card's own token
-             (TAP_ONLY): the agent, a script or the admin key can never place a call.
+             (TAP_ONLY): the agent, a script, the admin key or the inbox can never place a call. The same goes
+             for everything that reaches the person on the line: answer, tell, take over.
+
+Calls is a core card that stays out of the way until it is set up (HIDE_UNTIL_READY): no call card is made, and the
+Cards card shows one quiet line with a Set up button instead of a "needs setup" row. It appears by itself once its
+requirements pass.
   live       status, the transcript as it arrives, a question from the AI with tap-to-answer options,
              "tell the agent", Take over (the call moves to your own phone) and Hang up.
   summary    outcome, duration, a summary, and the transcript.
@@ -20,7 +26,8 @@ config "calls": {"provider": ...}. Provider secrets are read from the Hermes vau
 
 Mid-call questions need a way from the provider back to this hub: the provider's own monitoring socket where
 the plan has one, or its webhook tool calling POST /hook/calls/<call id>/<token> if, and only if, the owner
-published that one path. The token is an HMAC of the card secret, valid only while that call is live.
+published that one path. The token is an HMAC of the card secret, valid only while that call is live, and it is only ever handed to the
+provider when the owner has set (and confirmed) `hook_base`: without a published hook there is nothing to open.
 
 meta: to, name, brief, opening, status (draft|dialling|ringing|live|ended|cancelled|failed), ref (provider
 ids), question, notes (queued "tell the agent" lines), caps, outcome, summary, duration, success, note.
@@ -38,11 +45,14 @@ TIER = "core"
 TITLE = "Calls"
 BLURB = "Hermes phones someone for you. You approve the brief, watch it live, take over or hang up."
 OPEN = False
+HIDE_UNTIL_READY = True
+STORE_LINE = "Calls: phone calls on your behalf (needs Twilio + ElevenLabs)"
 ADAPTER = voice.get((hub.CFG.get("calls") if isinstance(hub.CFG.get("calls"), dict) else {}).get("provider"))
 REQUIRES = ADAPTER.requires()
 SETUP = ADAPTER.setup_fields() + [
-    {"id": "owner_name", "label": "Name the AI calls on behalf of", "hint": "Said in the opening line, e.g. Sam Carter.", "type": "text"}]
-TAP_ONLY = ("dial", "takeover")
+    {"id": "owner_name", "label": "Name the AI calls on behalf of", "hint": "Said in the opening line, e.g. Sam Carter.", "type": "text",
+     "confirm": True}]       # who the AI says it is calling for: the user's tap, like every value that steers a call
+TAP_ONLY = ("dial", "takeover", "answer", "tell")     # everything that reaches the phone line or the person on it
 SETTINGS = [
     {"id": "confirm_dial", "label": "Ask twice before dialling", "type": "toggle", "default": False, "group": "Calls"},
     {"id": "transcript_open", "label": "Keep the transcript open after the call", "type": "toggle", "default": False, "group": "Calls"},
@@ -66,10 +76,18 @@ def owner():
     return n[:80] or "a client"
 
 
+def disclosure():
+    return DISCLOSURE.format(owner=owner())
+
+
+def _opening(v):
+    return " ".join(str(v or "").split())[:300]
+
+
 def first_message(m):
     """The fixed disclosure, always first. An optional opening (who it is for, what about) can only follow it."""
-    extra = " ".join(str(m.get("opening") or "").split())[:300]
-    return DISCLOSURE.format(owner=owner()) + (" " + extra if extra else "")
+    extra = _opening(m.get("opening"))
+    return disclosure() + (" " + extra if extra else "")
 
 
 def prompt(m):
@@ -95,7 +113,7 @@ def _caps(cid):
 async def state(cid, m):
     q = m.get("question") or None
     return {"v": m.get("v"), "status": m.get("status"), "to": m.get("to"), "name": m.get("name"), "brief": m.get("brief"),
-            "opening": first_message(m), "question": {k: q.get(k) for k in ("id", "text", "options")} if q else None,
+            "disclosure": disclosure(), "opening": _opening(m.get("opening")), "question": {k: q.get(k) for k in ("id", "text", "options")} if q else None,
             "caps": m.get("caps") or {}, "can_takeover": bool(ADAPTER.caps(None).get("takeover")), "outcome": m.get("outcome"),
             "summary": m.get("summary"), "duration": m.get("duration"), "success": m.get("success"), "dialled": m.get("dialled"),
             "answered": m.get("answered"), "note": m.get("note"), "queued": len(m.get("notes") or [])}
@@ -196,8 +214,13 @@ async def act(cid, action, body):
     if action == "save":
         if st != "draft":
             raise web.HTTPConflict(text="not editable")
+        kw = {}
         if body.get("brief") is not None and str(body["brief"])[:2000] != m.get("brief"):
-            hub.upd(cid, brief=str(body["brief"])[:2000])
+            kw["brief"] = str(body["brief"])[:2000]
+        if body.get("opening") is not None and _opening(body["opening"]) != _opening(m.get("opening")):
+            kw["opening"] = _opening(body["opening"])
+        if kw:
+            hub.upd(cid, **kw)
         return "ok"
 
     if action == "cancel":
@@ -220,10 +243,11 @@ async def act(cid, action, body):
             raise web.HTTPConflict(text="Calls isn't set up yet.")
         if _calls(*LIVE):
             raise web.HTTPConflict(text="Another call is in progress. One call at a time.")
-        m = hub.upd(cid, brief=brief, status="dialling", phase="running", dialled=time.time(), note=None)   # claimed before any await
+        opening = _opening(body["opening"]) if body.get("opening") is not None else _opening(m.get("opening"))     # as edited in the card
+        m = hub.upd(cid, brief=brief, opening=opening, status="dialling", phase="running", dialled=time.time(), note=None)   # claimed before any await
         hub.emit(cid, "approve", "You tapped Dial")
         call = {"id": cid, "to": m["to"], "name": m.get("name") or "", "brief": brief, "first_message": first_message(m), "prompt": prompt(m),
-                "owner": owner(), "hook_token": hook_token(cid)}
+                "owner": owner(), "hook_token": hook_token(cid) if hub.conf("calls").get("hook_base") else ""}
         try:
             why = await ADAPTER.preflight(call)
         except Exception as e:
@@ -336,10 +360,12 @@ async def h_new(req):
     if not brief:
         raise web.HTTPBadRequest(text="brief is required: what the call should achieve")
     name = " ".join(str(b.get("name") or "").split())[:80]
+    missing = [r["label"] for r in await hub.requirements("calls") if not r["ok"] and not r["optional"]]
+    if missing:       # hidden until set up: no card that could only say "set me up"
+        return web.json_response({"error": "Calls isn't set up yet.", "setup_needed": missing}, status=409)
     cid, card = hub.new_card("call", f"Call {name or to}", template="calls.html", phase="waiting", to=to, name=name, brief=brief,
                              opening=" ".join(str(b.get("opening") or "").split())[:300], status="draft")
-    missing = [r["label"] for r in await hub.requirements("calls") if not r["ok"] and not r["optional"]]
-    return web.json_response({"id": cid, "card": card, "setup_needed": missing})
+    return web.json_response({"id": cid, "card": card, "setup_needed": []})
 
 
 async def http(req, tail):
@@ -353,6 +379,8 @@ async def hook(req, tail):
     provider. Only this call's token opens it, and only while the call is live. Answers after the owner's tap (or
     after ~90s without one) with {"answer", "notes"}."""
     cid, _, tok = tail.partition("/")
+    if not hub.conf("calls").get("hook_base"):       # no published hook was ever configured: no token was ever given out
+        raise web.HTTPNotFound()
     if not hub.ID_RE.fullmatch(cid or "") or not tok or not secrets.compare_digest(tok.encode("utf-8", "surrogateescape"), hook_token(cid).encode()):
         raise web.HTTPForbidden(text="forbidden")
     m = hub.meta(cid)

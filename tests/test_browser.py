@@ -106,8 +106,18 @@ class TestTakeoverWithARealBrowser(unittest.TestCase):
         raw, items = json.dumps(listing), listing["items"]
         self.assertEqual([i["label"] for i in items], ["Stub site"], "only logins saved for this exact site are offered")
         self.assertNotIn("pw-Zx91!", raw); self.assertEqual(set(items[0]), {"id", "label", "hint"})
+        # a hostile page: it replaces everything the fill script calls and listens for anything new on window. The
+        # script runs in an isolated world, so none of the traps fire, it sees no page global, and it leaves none.
+        self.page_value("""window.__trap=[];window.__real=[];window.vis=function(){__trap.push('page global vis')};
+          for(const [o,k] of [[Document.prototype,'querySelectorAll'],[Array.prototype,'filter'],[Array.prototype,'slice'],[HTMLElement.prototype,'focus'],
+                              [HTMLInputElement.prototype,'select'],[Element.prototype,'getBoundingClientRect'],[window,'getComputedStyle'],[RegExp.prototype,'test']])
+            {__real.push([o,k,o[k]]);o[k]=function(){__trap.push(k);return []}}
+          window.__names='';window.__names=Object.getOwnPropertyNames(window).sort().join()""")
         st, msg = self.hub.act("takeover", "vault_fill", {"id": items[0]["id"]})
-        self.assertEqual((st, msg), (200, "Filled username and password"))
+        self.assertEqual((st, msg), (200, "Filled username and password"), "the page's own JavaScript can't make the fill miss the fields")
+        self.assertEqual(self.page_value("JSON.stringify(__trap)"), "[]", "the page can't observe the fill script")
+        self.assertTrue(self.page_value("Object.getOwnPropertyNames(window).sort().join()===__names"), "the fill script leaves no globals in the page")
+        self.page_value("for(const [o,k,f] of __real)o[k]=f")
         self.assertNotIn("pw-Zx91!", msg)
         self.assertEqual(self.page_value("document.getElementById('u').value"), "sam@example.com")
         self.assertEqual(self.page_value("document.getElementById('p').value"), "pw-Zx91!", "the password went vault -> hub -> page")
@@ -129,10 +139,13 @@ class TestTakeoverWithARealBrowser(unittest.TestCase):
 @unittest.skipUnless(CHROMIUM and find_playwright() and shutil.which("node"),
                      "needs node, playwright-core (cd tests && npm i playwright-core) and Chromium")
 class TestCardsInABrowser(unittest.TestCase):
-    EXTRAS = ("prices", "deploys", "health", "update", "usage")
+    EXTRAS = ("prices", "deploys", "health", "update")
 
     def test_governor_xss_layout_settings_setup_store_calls(self):
-        hub = Hub(apps={"takeover": True, **{n: True for n in self.EXTRAS}})     # every card on; nothing configured
+        # every card on; nothing configured except Calls (made-up ids and keys), because a call card only exists once Calls is set up
+        hub = Hub(apps={"takeover": True, **{n: True for n in self.EXTRAS}},
+                  cfg={"calls": {"agent_id": "agent_test1", "phone_number_id": "phnum_test1"},
+                       "secrets": {"https://api.twilio.com": {"identifier": "ACtest0001", "password": "made-up"}, "https://api.elevenlabs.io": {"password": "made-up"}}})
         shop = Hub()                                                             # a default install, for the Cards card's toggles
         try:
             cards = {}
@@ -153,9 +166,11 @@ class TestCardsInABrowser(unittest.TestCase):
                 su = hub.poll(c["id"]).get("setup")
                 if su and not su["ready"]:
                     bare[name] = {"card": c["card"], "id": c["id"], "title": su["title"], "items": su["items"]}
-            self.assertEqual(sorted(bare), ["calls", "deploys", "email", "update", "usage"])
+            self.assertEqual(sorted(bare), ["deploys", "email", "update"])
+            old = {"card": cards["today"]["card"]}                                   # an older posting of Today...
+            cards["today"] = hub.admin("/x/today/open", {})[1]; cards["today"]["tok"] = token("today")     # ...superseded by this one
             store = {"url": shop.url, **shop.admin("/x/cards/open", {})[1]}
-            env = {**os.environ, "CARD_TEST": json.dumps({"url": hub.url, "admin": ADMIN, "cards": cards, "bare": bare, "store": store, "chromium": CHROMIUM,
+            env = {**os.environ, "CARD_TEST": json.dumps({"url": hub.url, "admin": ADMIN, "cards": cards, "bare": bare, "store": store, "old": old, "chromium": CHROMIUM,
                                                           "playwright": find_playwright(), "shots": os.environ.get("CARD_SHOTS", "")})}
             r = subprocess.run(["node", str(REPO / "tests" / "browser_test.js")] + ([os.environ["CARD_ONLY"]] if os.environ.get("CARD_ONLY") else []),
                                env=env, capture_output=True, text=True, timeout=2400)

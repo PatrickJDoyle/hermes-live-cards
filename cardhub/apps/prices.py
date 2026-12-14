@@ -10,8 +10,9 @@ Reading a price is generic: structured data only, never a per-shop scraper. In o
   3. itemprop="price" (its content attribute, else its text)
 A page with none of these says "No price found on that page". A number is never guessed.
 
-Fetching is guarded: http(s) only, redirects followed by hand, and any host that resolves to a loopback,
-private or link-local address is refused unless config.json has "prices": {"allow_private": true}.
+Fetching is guarded (netguard.py): http(s) only; every hop, redirects included, is resolved once, refused if it
+lands on a loopback, private, link-local or otherwise non-public address, and connected to at exactly the address
+that was checked. Only config.json can lift that: "prices": {"allow_private": true}.
 
 A background loop re-checks every `check_hours` (card setting). A price at or below the target, or down by at
 least `drop_pct` percent since the last check, sends a push and is marked on the card. Adding an item is quiet
@@ -22,10 +23,11 @@ and for how much; `approve_buy` (a tap: the admin key alone is refused) starts a
 buys it at no more than the approved price, paying from the vault. Needs the Hermes API server: without it
 there is no Buy button, only a hint.
 """
-import asyncio, html, ipaddress, json, re, time, uuid, zlib
-from urllib.parse import urljoin, urlsplit
-from aiohttp import web, ClientTimeout
+import asyncio, html, json, re, time, uuid, zlib
+from urllib.parse import urlsplit
+from aiohttp import web
 import hub
+import netguard
 
 KINDS = ["prices"]
 CID = "prices"
@@ -212,52 +214,39 @@ def parse_price(page):
     return None, None, title
 
 
-# ---------------- fetching, with the SSRF guard ----------------
+# ---------------- fetching, with the SSRF guard (netguard.py) ----------------
+WHY = {"url": "That isn't a web address.", "scheme": "Only http(s) links can be watched.", "dns": "That site can't be found.",
+       "private": "That address is on a private network, so it isn't fetched.", "redirects": "Too many redirects."}
+
+
+def _private_ok():
+    return netguard.override(hub.CFG, "prices")
+
+
 async def _refuse(url):
-    """Why this URL may not be fetched, or None if it may."""
+    """Why this URL may not be fetched, or None if it may. An early answer for the Add form only: fetch_page
+    vets again, and connects to exactly what it vetted."""
     try:
-        u = urlsplit(url)
-        host, port = u.hostname, u.port
-    except ValueError:
-        return "That isn't a web address."
-    if u.scheme not in ("http", "https") or not host:
-        return "Only http(s) links can be watched."
-    if hub.conf("prices").get("allow_private") is True:
-        return None
-    try:
-        infos = await asyncio.get_running_loop().getaddrinfo(host, port or (443 if u.scheme == "https" else 80))
-    except OSError:
-        return "That site can't be found."
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0].split("%")[0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
-            return "That address is on a private network, so it isn't fetched."
+        await netguard.vet(url, _private_ok())
+    except netguard.Refused as e:
+        return WHY[e.code]
     return None
 
 
 async def fetch_page(url):
-    """(text, None) or (None, why). Redirects are followed by hand so each hop passes the guard."""
-    for _ in range(5):
-        why = await _refuse(url)
-        if why:
-            return None, why
-        try:
-            async with hub.http().get(url, headers=UA, allow_redirects=False, timeout=ClientTimeout(total=15)) as r:
-                if r.status in (301, 302, 303, 307, 308) and r.headers.get("Location"):
-                    url = urljoin(url, r.headers["Location"]); continue
-                if r.status >= 400:
-                    return None, f"The shop answered {r.status}."
-                buf = bytearray()
-                async for chunk in r.content.iter_chunked(65536):
-                    buf += chunk
-                    if len(buf) >= MAX_BYTES:
-                        break
-                return bytes(buf[:MAX_BYTES]).decode(r.charset or "utf-8", errors="ignore"), None
-        except asyncio.TimeoutError:
-            return None, "The shop took too long to answer."
-        except Exception as e:
-            return None, f"Couldn't reach the shop ({type(e).__name__})."
-    return None, "Too many redirects."
+    """(text, None) or (None, why). Every hop, redirects included, is vetted and its connection pinned to the
+    vetted address, so a host name can't point somewhere else between the check and the connect."""
+    try:
+        async with netguard.fetch(url, allow_private=_private_ok(), headers=UA, timeout=15) as r:
+            if r.status >= 400:
+                return None, f"The shop answered {r.status}."
+            return (await netguard.read(r, MAX_BYTES)).decode(r.charset or "utf-8", errors="ignore"), None
+    except netguard.Refused as e:
+        return None, WHY[e.code]
+    except asyncio.TimeoutError:
+        return None, "The shop took too long to answer."
+    except Exception as e:
+        return None, f"Couldn't reach the shop ({type(e).__name__})."
 
 
 def _money(n, cur):

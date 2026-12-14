@@ -39,12 +39,23 @@ def http(url, body=None, headers=None, method=None, timeout=40, raw=False):
 
 
 STUB_HERMES = '''#!{py}
-"""Stub `hermes` CLI: logs every call; `send -t push` reports success."""
+"""Stub `hermes` CLI: logs every call. `send -t <target>` and `send --list <platform>` succeed like the real one
+(exit 0), unless the target is named in $HERMES_HOME/stub-push-missing (one per line): then they fail the way real
+Hermes does without the mobile app connector plugin (a line on stderr, exit 1)."""
 import os, sys
-with open(os.path.join(os.environ.get("HERMES_HOME", "."), "stub-hermes.log"), "a") as f:
+home = os.environ.get("HERMES_HOME", ".")
+with open(os.path.join(home, "stub-hermes.log"), "a") as f:
     f.write(" ".join(sys.argv[1:])[:300].replace("\\n", " ") + "\\n")
 if sys.argv[1:2] == ["send"]:
-    print("Sent to push")
+    a = sys.argv[2:]
+    target = a[a.index("-t") + 1] if "-t" in a else a[a.index("--list") + 1] if "--list" in a and len(a) > a.index("--list") + 1 else ""
+    try:
+        missing = open(os.path.join(home, "stub-push-missing")).read().split()
+    except OSError:
+        missing = []
+    if target.split(":")[0] in missing:
+        sys.stderr.write("hermes send: Unknown or unregistered plugin platform: %s\\n" % target.split(":")[0]); sys.exit(1)
+    print("sent")
 '''
 
 STUB_VAULT = '''"""Stub of Hermes' agent.vault_store for tests: a JSON file instead of an encrypted store."""
@@ -60,6 +71,7 @@ class Meta:
     identifier: str = None
     has_otp: bool = False
     allowed_origins: tuple = ()
+    created_at: float = 0.0
 def totp_now(seed):
     return "123456"
 class VaultStore:
@@ -67,11 +79,14 @@ class VaultStore:
         try: return json.load(open(PATH))
         except Exception: return []
     def add_item(self, kind, label, secret, origin=None):
-        items = self._all(); rec = {"id": "vault_%04d" % (len(items) + 1), "kind": kind, "label": label, "origin": origin, "secret": dict(secret)}
+        if kind not in ("login", "payment", "address"):      # exactly what real Hermes accepts (agent/vault_store.py)
+            raise ValueError("unknown vault kind")
+        items = self._all(); rec = {"id": "vault_%04d" % (len(items) + 1), "kind": kind, "label": label, "origin": origin, "secret": dict(secret),
+                                    "created_at": __import__("time").time()}
         items.append(rec); json.dump(items, open(PATH, "w")); return self._meta(rec)
     def _meta(self, r):
         s = r.get("secret") or {}
-        return Meta(r["id"], r["kind"], r["label"], r.get("origin"), s.get("identifier"), bool(s.get("otp_secret")))
+        return Meta(r["id"], r["kind"], r["label"], r.get("origin"), s.get("identifier"), bool(s.get("otp_secret")), (), r.get("created_at") or 0.0)
     def list_items(self): return [self._meta(r) for r in self._all()]
     def get_meta(self, i): return next((self._meta(r) for r in self._all() if r["id"] == i), None)
     def resolve_secret(self, i): return dict(next(r for r in self._all() if r["id"] == i)["secret"])
@@ -149,7 +164,34 @@ class Hub:
         return http(self.url + path, body, headers={"X-Card-Token": tok or token(cid), "X-Card-Id": cid, **(headers or {})}, **kw)
 
     def poll(self, cid, q=""):
+        """One poll of the card's CURRENT posting (an older copy of a card is answered "retired": see post())."""
+        post = self.post(cid)
+        if post and "post=" not in q:
+            q += ("&" if "?" in q else "?") + "post=" + post
         return self.card(cid, f"/k/{cid}{q}")[1]
+
+    def post(self, cid):
+        """The post id of the card's newest copy (read from its meta, as the card file has it baked in)."""
+        try:
+            return json.loads((self.state / "cards" / cid / "meta.json").read_text()).get("post") or ""
+        except (OSError, ValueError):
+            return ""
+
+    def save_secret(self, origin, password, identifier=None, kind="secret"):
+        """Save a secret the way a user does: a vault card, its one-shot form, their typing. Returns the submit result."""
+        st, d = self.admin("/x/vault/open", {"kind": kind, "origin": origin, "label": origin, **({"identifier_label": "Account ID"} if identifier and kind == "secret" else {})})
+        assert st == 200, d
+        tok = json.loads((self.state / "cards" / d["id"] / "meta.json").read_text())["token"]
+        body = {"password": password, "password2": password, **({"identifier": identifier} if identifier else {})}
+        return self.card(d["id"], f"/x/vault/submit/{d['id']}", body, headers={"X-Vault-Token": tok})
+
+    def vault(self):
+        p = self.tmp / "agentdir" / "vault.json"
+        return json.loads(p.read_text()) if p.exists() else []
+
+    def plugin(self, caps="ro,fence2"):
+        """Stand in for the Hermes plugin's outbox poll: the hub then counts the plugin as connected with these guards."""
+        return self.admin(f"/api/outbox?since=999999999999&fence=-&caps={caps}")[1]      # fence=-: never matches, so the long-poll answers at once
 
     def act(self, cid, action, body=None):
         return self.card(cid, f"/k/{cid}/act/{action}", body or {})
@@ -234,7 +276,10 @@ class StubHermes:
         self._auth(req)
         b = await req.json()
         rid = f"run_{len(self.runs) + 1}"
-        self.runs[rid] = {"status": "running", "queue": asyncio.Queue(), "output": "", "input": b.get("input"),
+        # like the real server: a body session_id is honoured, else the run's session is its run id. honour_session=False
+        # stands in for a Hermes that ignores it.
+        sid = b.get("session_id") if getattr(self, "honour_session", True) and b.get("session_id") else rid
+        self.runs[rid] = {"status": "running", "queue": asyncio.Queue(), "output": "", "input": b.get("input"), "session_id": sid,
                           "idem": req.headers.get("Idempotency-Key"), "streams": 0}
         self.calls.append(("POST", "/v1/runs", b))
         return web.json_response({"run_id": rid})
@@ -244,7 +289,7 @@ class StubHermes:
         r = self.runs.get(req.match_info["rid"])
         if not r:
             return web.json_response({"error": "not found"}, status=404)
-        return web.json_response({"status": r["status"], "output": r["output"]})
+        return web.json_response({"status": r["status"], "output": r["output"], "session_id": r["session_id"]})
 
     async def h_events(self, req):
         self._auth(req)

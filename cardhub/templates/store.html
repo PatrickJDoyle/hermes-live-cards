@@ -23,12 +23,19 @@
 .more{padding:0 12px 12px 56px;display:flex;flex-direction:column;gap:9px}
 .more .g-su-list{background:var(--g-tint)}
 .btns{display:flex;gap:7px;flex-wrap:wrap}
+.quiet{margin-top:14px;display:flex;flex-direction:column;gap:8px}
+.ql{display:flex;gap:10px;align-items:center;padding:2px 2px;min-width:0}
+.ql span{flex:1;min-width:0;font-size:12.5px;color:var(--mu);line-height:1.4;overflow-wrap:anywhere}
+.ql .g-btn{flex:0 0 auto}
+.more .g-cf,.quiet .g-cf{margin:0}
+.qmore{display:flex;flex-direction:column;gap:9px}.qmore .g-su-list{background:var(--g-fill-strong)}
 .err{color:var(--red);font-size:12px;margin-top:8px}
 .hide{display:none!important}
 @media (max-width:340px){.more{padding-left:12px}}
 </style></head><body><div class="wrap g-stage"><div class="glass g-card g-in">
 <div class=g-sub id=cnt>Loading…</div>
 <div id=secs></div>
+<div id=quiet class=quiet></div>
 <div class=err id=err></div>
 </div></div>
 <!--GLASSJS-->
@@ -41,17 +48,27 @@ G.on('click','[data-tog]',async(el,e)=>{e.stopPropagation();const c=by(el.datase
  try{await G.post('toggle',{app:c.name,on:on},{quiet:true});if(on&&!c.ready)open[c.name]=1}catch(x){c.enabled=!on;$('err').textContent=x.message}
  busy=false;G.refresh(true)});
 G.on('click','[data-row]',el=>{const n=el.dataset.row;open[n]=open[n]?0:1;render()});
+G.on('click','[data-qopen]',el=>{const n=el.dataset.qopen;open[n]=open[n]?0:1;render()});
 G.on('click','[data-su]',el=>{const c=by(el.dataset.su);if(c)G.askSetup({app:c.name,title:c.title,items:c.requires})});
 function cardHtml(c){const miss=c.requires.filter(r=>!r.ok&&!r.optional).length,opt=c.requires.filter(r=>!r.ok&&r.optional).length;
  const st=!c.enabled?'<span class="st off">Off</span>':miss?'<span class="st todo">Needs setup</span>':'<span class="st ok">Ready</span>';
  const ctl=c.locked?'<span class=lock>Always on</span>':'<button type=button role=switch aria-checked="'+c.enabled+'" aria-label="'+esc(c.title)+'" class="g-sw'+(c.enabled?' on':'')+'" data-tog="'+esc(c.name)+'"></button>';
  let more='';
- if(open[c.name]){more='<div class=more>'+(c.requires.length?G.setupList(c.requires):'<div class=g-sub>Needs nothing else. It works as soon as it is on.</div>')+'<div class=btns>'+
+ if(c.confirm&&open[c.name]==null)open[c.name]=1;      // a change waiting for your tap starts in view
+ if(open[c.name]){more='<div class=more>'+(c.confirm?'<div class=g-cf>'+G.confirmHtml(c.confirm)+'</div>':'')+(c.requires.length?G.setupList(c.requires):'<div class=g-sub>Needs nothing else. It works as soon as it is on.</div>')+'<div class=btns>'+
    (miss||opt?'<button type=button class="g-btn sm tint" data-su="'+esc(c.name)+'">Set this up with Hermes</button>':'')+
    (c.enabled&&c.open?'<button type=button class="g-btn sm" data-say="show the '+esc(c.name)+' card">Open</button>':'')+'</div></div>'}
  return '<div class=it data-k="'+esc(c.name)+'"><div class=row data-row="'+esc(c.name)+'"><span class=ic>'+esc(c.icon)+'</span><div class=tx><div class=t1><b>'+esc(c.title)+'</b>'+st+'</div>'+
   '<div class=t2>'+esc(c.blurb)+'</div></div>'+ctl+'</div>'+more+'</div>'}
-function render(){if(!S)return;const cards=S.cards||[];
+// a card that is hidden until it is set up (Calls): one quiet line and a Set up button, no row, no badge, no count
+// "Set up" opens its checklist (what it needs, a tick or a cross each) with the button that starts the guided setup.
+function quietHtml(c){return '<div data-k="q-'+esc(c.name)+'"><div class=ql><span>'+esc(c.line||c.title)+'</span>'+
+  '<button type=button class="g-btn sm" data-qopen="'+esc(c.name)+'" aria-expanded="'+(!!open[c.name])+'">'+(open[c.name]?'Close':'Set up')+'</button></div>'+
+  (c.confirm?'<div class=g-cf>'+G.confirmHtml(c.confirm)+'</div>':'')+
+  (open[c.name]?'<div class=qmore>'+G.setupList(c.requires)+'<button type=button class="g-btn sm tint block" data-su="'+esc(c.name)+'">Set this up with Hermes</button>'+
+    '<div class=g-su-note>Hermes walks you through it in the chat. Keys are typed into a vault card, never into the chat.</div></div>':'')+'</div>'}
+function render(){if(!S)return;const all=S.cards||[],cards=all.filter(c=>!c.hidden);
+ G.patch($('quiet'),all.filter(c=>c.hidden).map(quietHtml).join(''));
  const todo=cards.filter(c=>c.enabled&&!c.ready).length,on=cards.filter(c=>c.enabled).length;
  $('cnt').textContent=on+' of '+cards.length+' cards on'+(todo?' · '+todo+' need'+(todo===1?'s':'')+' setup':'');
  G.patch($('secs'),TIERS.map(t=>{let L=cards.filter(c=>c.tier===t[0]);if(G.set.show_ready===false)L=L.filter(c=>!c.enabled||!c.ready||open[c.name]);

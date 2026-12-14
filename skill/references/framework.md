@@ -4,14 +4,14 @@
 - One aiohttp service, `{{CARDHUB}}/hub.py`, on `127.0.0.1:{{PORT}}` only. The phone reaches it through `tailscale serve` (`base` in `config.json`). Systemd unit: `hermes-cardhub`.
 - State: `cards/<id>/meta.json` + `events.jsonl` (cached in memory). Rendered cards: `out/<id>.html`. Per-app state: `data/<app>/`. Card settings: `data/settings.json`. All mode 0600. Cards idle 14 days are pruned unless `keep`.
 - Health: `curl -s 127.0.0.1:{{PORT}}/health` → `{"ok": true, "apps": [...], "failed": [...]}`.
-- Other state: `data/apps.json` (switches from the Cards card), `data/setup.json` (values saved by guided setup; never secrets).
+- Other state: `data/apps.json` (switches from the Cards card), `data/setup.json` (values saved by guided setup; never secrets), `data/setup_pending.json` (sensitive values the agent proposed, waiting for the user's confirm tap).
 
 ## Tiers and the Cards card
 | Tier | Cards | Switch |
 |---|---|---|
 | core | job, inbox, vault, calls, cards (and takeover, server-side only) | always on |
 | recommended | today, routines, library, draft, email | on at install; the Cards card can switch them |
-| extra | prices, deploys, health, update, usage | off until switched on in the Cards card |
+| extra | prices, deploys, health, update | off until switched on in the Cards card |
 
 Switching is hot (the hub loads or unloads that one app). Takeover is never listed and can only be enabled with `install.sh --enable-takeover`. A card whose app is off shows "This card is switched off".
 
@@ -42,11 +42,11 @@ Only `GET /health` and `OPTIONS` need nothing. The plugin's tools and `card.py` 
 | `POST /admin/reload {"app": name, "startup": true, "config": true}` | admin | hot-reload one app; `config` re-reads app options from `config.json` first |
 | `GET /api/cards` | admin | every card: tier, on/off, ready, what is missing (with `how`), `settable` ids, `agent_actions` |
 | `POST /api/cards {app, on}` | admin | the Cards card's switch (refuses takeover and core cards) |
-| `POST /api/setup/<app> {values?, verify?}` | admin | save guided-setup values the app declares in `SETUP`; report what is still missing |
+| `POST /api/setup/<app> {values?, verify?}` | admin | save guided-setup values the app declares in `SETUP` (a sensitive one is only staged: the answer lists it in `needs_confirm` and it waits for the user's tap, `POST /k/<card>/act/setup_confirm {app, nonce}` with a card token); report what is still missing |
 | `POST /api/act/<app> {action, ...}` | admin | one of the app's `AGENT_ACTIONS` on its one-per-install card |
 | `POST /hook/<app>/<tail>` | none | callback from an outside service; the app authenticates it itself. Only reachable if the owner publishes it |
 
-Actions an app lists in `TAP_ONLY` (dial, buy, roll back, fix, update) are refused unless the request carries that card's own token: the admin key alone, so the agent, can never approve them.
+Actions an app lists in `TAP_ONLY` (dial, send, buy, roll back, fix, update, run a routine, every takeover control), a job card's `approval` unless it is a refusal, and `setup_confirm` are refused unless the request carries that card's own token: the admin key alone, so the agent, can never do them, and neither can the inbox (it has no other card's token; `POST /k/inbox/act/press {item, i, action}` only runs a pending action that is not tap-only).
 
 ## Phases
 `running` → (`approval` while waiting for a tap) → `done` | `failed` | `cancelled` | `interrupted`. A card in a final phase stops polling.

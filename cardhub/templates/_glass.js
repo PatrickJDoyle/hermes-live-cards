@@ -16,11 +16,11 @@
   const esc=G.esc;
 
   // ---- authenticated transport ----
-  const hdr=(tok,cid,json)=>{const h={'X-Card-Token':tok||C.tok,'X-Card-Id':cid||C.id};if(json)h['Content-Type']='application/json';return h};
+  const hdr=json=>{const h={'X-Card-Token':C.tok,'X-Card-Id':C.id};if(json)h['Content-Type']='application/json';return h};
   G.get=(path,o)=>fetch(C.base+path,{cache:'no-store',...(o||{}),headers:{...hdr(),...((o&&o.headers)||{})}});
-  // G.post(action, body, {cid, tok, quiet}): a tap. cid/tok let the inbox press another card's button with that card's own token.
+  // G.post(action, body, {quiet}): a tap on THIS card. A card only ever holds its own token and can only act on itself.
   G.post=async function(action,body,o){o=o||{};touch();
-    const r=await fetch(C.base+'/k/'+(o.cid||C.id)+'/act/'+action,{method:'POST',headers:hdr(o.tok,o.cid,true),body:JSON.stringify(body||{})});
+    const r=await fetch(C.base+'/k/'+C.id+'/act/'+action,{method:'POST',headers:hdr(true),body:JSON.stringify(body||{})});
     const t=await r.text();if(!r.ok)throw new Error(t&&t.length<200?t:'Request failed ('+r.status+')');
     if(!o.quiet)G.refresh();return t};
   // G.say(text): a chat turn through the host app. Resolves true only when the host accepted it.
@@ -48,13 +48,21 @@
     if(fails)return Math.min(30000,base*Math.pow(2,Math.min(fails,5)));
     if(i<prof.hot)return base;
     if(i<prof.stop)return Math.max(base,prof.slow);
-    if(live.floor&&G.data&&live.floor(G.data))return Math.max(base,prof.floor);
+    // floor: something is still open on this card. 'work' (a job running, a call in progress) keeps a slow look that
+    // backs off to 4x; anything else (waiting on the user: an un-dialled call, an unused vault form, a pending approval)
+    // backs off to 16x, and stops altogether once the chat has moved on (the card has scrolled into history).
+    const fl=live.floor&&G.data&&live.floor(G.data);
+    if(fl){const work=fl==='work';if(!work&&(G.data.msgs_after||0)>=1)return null;
+      const k=Math.min(work?2:4,Math.floor((i-prof.stop)/300e3));return Math.max(base,prof.floor*Math.pow(2,k))}
     return null}
   function schedule(){clearTimeout(timer);timer=null;const d=nextDelay();if(d!=null)timer=setTimeout(tick,d);status()}
   async function tick(){if(inflight||!live)return;clearTimeout(timer);timer=null;inflight=true;
-    try{const r=await G.get('/k/'+C.id+'?since='+n+'&sv='+encodeURIComponent(sv)+'&cv='+cv);
+    // post: which posting of the card this copy is. peek (first look only): a copy the chat has moved on from is told
+    // "retired" without the hub running any app code, and folds before it ever renders or polls again.
+    try{const r=await G.get('/k/'+C.id+'?since='+n+'&sv='+encodeURIComponent(sv)+'&cv='+cv+'&post='+encodeURIComponent(C.post||'')+(first&&!opened?'&peek=1':''));
       if(!r.ok)throw new Error(r.status===403?'forbidden':r.status===404?'gone':'http '+r.status);
       const d=await r.json();fails=0;lastOk=Date.now();
+      if(d.peek){if(d.title)setTitle(d.title);inflight=false;G.retire(true);status();return}
       const changed=!first&&((d.events&&d.events.length>0)||('state' in d)||d.v!==lastV);
       if(changed){streak++;if(streak>40)noisy=true;if(!noisy)lastHot=Date.now()}else{streak=0;noisy=false}
       first=false;n=d.n==null?n:d.n;lastV=d.v;if(d.sv!=null)sv=String(d.sv);if(d.cv!=null)cv=String(d.cv);
@@ -62,14 +70,18 @@
       if(d.title)setTitle(d.title);
       if(d.cfg)applyCfg(d.cfg);
       if('retired' in d)G.retire(!!d.retired);
-      applySetup(d.setup||null,d.off||null);
+      applySetup(d.setup||null,d.off||null);applyConfirm(d.confirm||null);pushNote(d.push||null);
       if(!G.blocked){try{live.onData&&live.onData(d,G.state)}catch(e){console.error(e)}
         if(live.done&&live.done(d,G.state))ended=true}
       hints();
     }catch(e){fails++;if(e.message==='gone'||e.message==='forbidden'){ended=true;G.gone=e.message}
       try{live.onError&&live.onError(e,fails)}catch(_){}}
     inflight=false;schedule()}
-  G.live=function(o){live=o;ended=false;first=true;tick();return G};
+  // The first poll is spread out: when the app re-mounts thirty cards at once they must not all hit the hub in the
+  // same instant. A copy whose file says it was superseded (C.folded) starts folded and makes no request at all.
+  G.live=function(o){live=o;ended=false;first=true;clearTimeout(timer);
+    if(C.folded&&!opened){retired=true;fold();return G}
+    timer=setTimeout(tick,30+Math.random()*420);status();return G};
   // G.refresh(full): poll now. full=true asks for the whole state again.
   G.refresh=function(full){if(!live||G.folded)return;if(full)sv='';if(ended&&!full)return;if(full)ended=false;if(inflight){setTimeout(()=>G.refresh(full),150);return}tick()};
   G.awake=()=>!!timer||inflight;
@@ -187,6 +199,30 @@
         const html='<span><b>'+esc(i.label)+'</b>'+(i.why?' · '+esc(i.why):'')+'</span><i>Set up</i>';if(h._h!==html){h.innerHTML=html;h._h=html}})})}
   G.on('click','[data-g=setup]',()=>{if(G.setup)G.askSetup(G.setup)});
 
+  // ---- confirm face: a sensitive setup value the agent proposed (a phone number, an id, a service address) ----
+  // It changes nothing until the user taps Confirm here, seeing the old value next to the new one. The tap is this
+  // card's own token; the agent, the admin key and the inbox cannot press it.
+  let cfEl=null,cfKey='';
+  G.confirmHtml=function(c){return '<div class=g-cf-h>Confirm this change</div><div class=g-sub>Hermes wants to change the '+esc(c.title)+' setup. Nothing changes until you confirm.</div>'+
+    '<div class=g-cf-list>'+c.items.map(i=>'<div class=g-cf-it><b>'+esc(i.label)+'</b><div class=g-cf-v><span class=old>'+(i.old?esc(i.old):'<em>not set</em>')+'</span><i aria-hidden=true>→</i>'+
+      '<span class=new>'+(i.new?esc(i.new):'<em>removed</em>')+'</span></div></div>').join('')+'</div>'+
+    '<div class=g-cf-acts><button type=button class="g-btn sm ghost" data-cf=0 data-app="'+esc(c.app)+'" data-nonce="'+esc(c.nonce)+'">Reject</button>'+
+    '<button type=button class="g-btn sm orange" data-cf=1 data-app="'+esc(c.app)+'" data-nonce="'+esc(c.nonce)+'">Confirm change</button></div>'+
+    '<div class=g-su-note>Only confirm values you gave Hermes yourself.</div>'};
+  function applyConfirm(c){const card=front&&front.querySelector('.g-card');if(!card||!hEl)return;
+    if(!c){if(cfEl){cfEl.remove();cfEl=null;cfKey=''}return}
+    if(!cfEl){cfEl=doc.createElement('div');cfEl.className='g-cf';hEl.insertAdjacentElement('afterend',cfEl)}
+    const key=JSON.stringify(c);if(key!==cfKey){cfKey=key;cfEl.innerHTML=G.confirmHtml(c)}}
+  G.on('click','[data-cf]',async el=>{el.disabled=true;
+    try{await G.post(el.dataset.cf==='1'?'setup_confirm':'setup_reject',{app:el.dataset.app,nonce:el.dataset.nonce},{quiet:true});G.toast(el.dataset.cf==='1'?'Saved':'Dropped. Nothing changed.')}
+    catch(e){G.toast(e.message)}G.refresh(true)});
+  // ---- "push unavailable": never silent. Shown on the card whenever the hub can't reach the phone. ----
+  let pnEl=null;G.pushOff=null;
+  function pushNote(p){G.pushOff=p;const card=front&&front.querySelector('.g-card');if(!card)return;
+    if(!p){if(pnEl){pnEl.remove();pnEl=null}return}
+    if(!pnEl){pnEl=doc.createElement('div');pnEl.className='g-pnote';card.appendChild(pnEl)}
+    const t='Push unavailable: '+(p.why||'Hermes could not deliver a push')+'. This card still updates here.';if(pnEl.textContent!==t)pnEl.textContent=t}
+
   // ---- header + settings face (built around whatever the template rendered) ----
   let flip=null,front=null,back=null,setBox=null,cfg=null,scope='kind',saveT=null,pending={};
   const COG='<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2-1.5-2-3.4-2.3 1a7.6 7.6 0 0 0-1.8-1L15 3.5h-4l-.4 2.6a7.6 7.6 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.5a7.6 7.6 0 0 0 0 2l-2 1.5 2 3.4 2.4-1a7.6 7.6 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.6 7.6 0 0 0 1.7-1l2.4 1 2-3.4z"/></svg>';
@@ -239,7 +275,7 @@
         if(f.type==='sections'){const hid=v||[];h+='<div class="g-srow sub">Show</div>';(f.options||[]).forEach(o=>{h+='<div class=g-srow><div class=l>'+esc(o[1])+'</div><div class=c>'+
           '<button type=button role=switch aria-checked="'+(hid.indexOf(o[0])<0)+'" class="g-sw'+(hid.indexOf(o[0])<0?' on':'')+'" data-set="'+esc(f.id)+'" data-t=section data-v="'+esc(o[0])+'"></button></div></div>'});return}
         const stack=f.type==='text'||f.type==='color'||(f.type==='select'&&(f.options||[]).reduce((n,x)=>n+String(x[1]).length,0)>8);
-        let hint=f.hint||'';if(f.id==='mute'&&cfg.values.mute_until)hint='Muted until '+new Date(cfg.values.mute_until*1000).toLocaleString([],{weekday:'short',hour:'2-digit',minute:'2-digit'});
+        let hint=f.hint||'';if(f.id==='push'&&G.pushOff)hint='Push unavailable: '+(G.pushOff.why||'');if(f.id==='mute'&&cfg.values.mute_until)hint='Muted until '+new Date(cfg.values.mute_until*1000).toLocaleString([],{weekday:'short',hour:'2-digit',minute:'2-digit'});
         h+='<div class="g-srow'+(stack?' stack':'')+'"><div class=l>'+esc(f.label)+(hint?'<small>'+esc(hint)+'</small>':'')+'</div><div class=c>'+field(f,v)+'</div></div>'});
       h+='</div></div>'});
     h+='<div class=g-sgroup><div class=g-label>Ask Hermes to change this card…</div><div class=g-ask><input class=g-input id=gAsk maxlength=300 placeholder="e.g. add my gym class to this" enterkeyhint=send autocomplete=off>'+

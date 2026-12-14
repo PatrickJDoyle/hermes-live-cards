@@ -1,7 +1,7 @@
 """Cards: the card store. Every card this install can show, with its tier, what it does, what it still needs,
 and a switch.
 
-  core         always on (job card, needs-you inbox, vault, calls, this card)
+  core         always on (job card, needs-you inbox, vault, this card; calls, shown as one quiet line until set up)
   recommended  on at install; can be switched off here
   extra        off until switched on here
 
@@ -28,8 +28,9 @@ SECTIONS = [["core", "Core"], ["recommended", "Recommended"], ["extra", "Extras"
 async def state(cid, m):
     cards = await hub.catalog()
     v = zlib.crc32(json.dumps(cards, sort_keys=True, default=str).encode())
-    return {"v": v, "cards": cards, "on": sum(1 for c in cards if c["enabled"]), "total": len(cards),
-            "todo": sum(1 for c in cards if c["enabled"] and not c["ready"])}
+    shown = [c for c in cards if not c.get("hidden")]       # a hidden card (Calls before setup) is never counted as a to-do
+    return {"v": v, "cards": cards, "on": sum(1 for c in shown if c["enabled"]), "total": len(shown),
+            "todo": sum(1 for c in shown if c["enabled"] and not c["ready"])}
 
 
 async def act(cid, action, body):

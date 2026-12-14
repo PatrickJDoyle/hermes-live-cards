@@ -31,6 +31,8 @@ read_json() { python3 -c 'import json,sys;v=json.load(open(sys.argv[1])).get(sys
 NAME="$(read_json name)"; SERVICE="$(read_json service)"; UNIT="$(read_json unit)"
 TS_PORT="$(read_json ts_port)"; TS="$(read_json tailscale)"; SKILL_DIR="$(read_json skill_dir)"
 PLUGIN_DIR="$(read_json plugin_dir)"; HBIN="$(read_json hermes_bin)"; HHOME="$(read_json hermes_home)"
+RUN_AS="$(read_json run_as)"; RUN_AS="${RUN_AS:-$(id -un)}"
+HHOME="${HHOME:-${HERMES_HOME:-$HOME/.hermes}}"
 [ -n "$NAME" ] || die "install.json has no service name"
 
 case "$SERVICE" in
@@ -61,8 +63,22 @@ fi
 
 if [ -n "$PLUGIN_DIR" ] && [ -f "$PLUGIN_DIR/plugin.yaml" ]; then
   say "Removing the Hermes plugin $PLUGIN_DIR"
-  if [ -n "$HBIN" ] && [ -x "$HBIN" ]; then
-    HERMES_HOME="${HHOME:-$HOME/.hermes}" timeout 60 "$HBIN" plugins disable live-cards </dev/null >/dev/null 2>&1 || true
+  # Disable it in the Hermes that install.sh enabled it in: as that Hermes' owner, with their HOME and HERMES_HOME.
+  # (Run as root via sudo, a bare `hermes plugins disable` would edit root's Hermes and leave the owner's enabled.)
+  OWNER_HOME="$(getent passwd "$RUN_AS" 2>/dev/null | cut -d: -f6 || true)"; OWNER_HOME="${OWNER_HOME:-$HOME}"
+  DISABLE=(env HERMES_HOME="$HHOME" HOME="$OWNER_HOME" timeout 60 "$HBIN" plugins disable live-cards)
+  HOW="HERMES_HOME=$HHOME $HBIN plugins disable live-cards"
+  if [ "$(id -un)" = "$RUN_AS" ]; then :
+  elif [ "$(id -u)" = 0 ] && command -v runuser >/dev/null; then DISABLE=(runuser -u "$RUN_AS" -- "${DISABLE[@]}")
+  elif command -v sudo >/dev/null; then DISABLE=(sudo -n -u "$RUN_AS" "${DISABLE[@]}")
+  else DISABLE=(); fi
+  [ "$(id -un)" = "$RUN_AS" ] || HOW="sudo -u $RUN_AS -H $HOW"
+  if [ -z "$HBIN" ] || [ ! -x "$HBIN" ]; then
+    warn "hermes binary '$HBIN' not found: live-cards is still listed as enabled in $RUN_AS's Hermes. To clear it: $HOW"
+  elif [ "${#DISABLE[@]}" = 0 ] || ! "${DISABLE[@]}" </dev/null >/dev/null 2>&1; then
+    warn "Couldn't disable the plugin as '$RUN_AS' (the user it was enabled for). To clear it, run: $HOW"
+  else
+    say "Disabled live-cards in $RUN_AS's Hermes ($HHOME)"
   fi
   rm -rf "$PLUGIN_DIR"
   warn "If you set 'security.approval.transport: live-cards' in Hermes' config, remove that line too."

@@ -63,6 +63,9 @@ class TestEmailTriage(unittest.TestCase):
     def tearDownClass(cls):
         cls.hub.close(); cls.api.close()
 
+    def setUp(self):
+        self.hub.plugin()      # the Hermes plugin (with its read-only guard) is connected: without it triage refuses to run
+
     def state(self):
         return self.hub.poll("email")["state"]
 
@@ -101,8 +104,10 @@ class TestEmailTriage(unittest.TestCase):
         self.assertIn("Friday at 7 works", d["body"])
         self.assertEqual(self.hub.act("email", "draft", {"id": "m1"})[1], did, "a second tap shows the same draft, not another one")
         self.assertEqual(next(i for i in self.state()["items"] if i["id"] == "m1")["drafted"], "draft")
-        self.assertTrue(any(i["owner_cid"] == did for i in self.hub.poll("inbox")["state"]["items"]), "the draft waits in the inbox for Send")
-        self.assertTrue(wait_for(lambda: any("Draft reply to" in c for c in self.hub.hermes_calls())), "the draft card is delivered to the user")
+        self.assertTrue(any(i["id"] == "draft:" + did for i in self.hub.poll("inbox")["state"]["items"]), "the draft waits in the inbox for Send")
+        # delivered without a model turn: the connected plugin posts it into the chat from the hub's outbox
+        self.assertTrue(wait_for(lambda: any("Draft reply to" in o["text"] for o in self.hub.admin("/api/outbox?since=0&fence=-")[1]["items"])),
+                        "the draft card is delivered to the user")
         self.assertEqual(len(self.api.runs), 1, "drafting starts no run and sends nothing")
         self.assertEqual(self.hub.act("email", "draft", {"id": "nope"})[0], 404)
 
@@ -139,8 +144,8 @@ class TestEmailTriage(unittest.TestCase):
         self.api.send(rid, "approval.request", request_id="rq1", execution_generation=4, command="send_email --to x", description="Send an email")
         hit = wait_for(lambda: next((c for c in self.api.calls if c[1] == f"/v1/runs/{rid}/approval"), None))
         self.assertEqual(hit[2], {"request_id": "rq1", "execution_generation": 4, "choice": "deny"})
-        self.assertFalse(any(i["owner_cid"] != "email" and i["app"] == "run" for i in self.hub.poll("inbox")["state"]["items"]))
-        self.hub.restart()
+        self.assertFalse(any(i["app"] == "run" for i in self.hub.poll("inbox")["state"]["items"]))
+        self.hub.restart(); self.hub.plugin()
         s = self.state()
         self.assertEqual(s["status"], "interrupted"); self.assertIn("restart", s["error"])
         self.assertEqual(self.hub.act("email", "triage")[1], "started", "and it can simply be run again")
@@ -184,8 +189,9 @@ class TestVaultSecretForm(unittest.TestCase):
         st, r = self.hub.card(vid, f"/x/vault/submit/{vid}", {"password": "tok-9f3a-pasted-once"}, headers=hd)
         self.assertTrue(r.get("ok"), r)
         rec = self.saved()[-1]
-        self.assertEqual((rec["origin"], rec["secret"]["password"], rec["secret"]["identifier"]),
-                         ("https://api.service.example", "tok-9f3a-pasted-once", "token@api.service.example"))
+        # an API token is filed as its own kind: under a reserved .invalid address no page can have, never as a login for the site
+        self.assertRegex(rec["origin"], r"^https://api-service-example-[0-9a-f]{12}\.api-token\.invalid$")
+        self.assertEqual((rec["kind"], rec["label"], rec["secret"]["password"]), ("login", "API token: Service API key", "tok-9f3a-pasted-once"))
         for f in list(self.hub.state.rglob("*.json")) + list(self.hub.state.rglob("*.jsonl")) + [self.hub.tmp / "hub.log"]:
             self.assertNotIn("tok-9f3a-pasted-once", f.read_text(), f"secret leaked into {f.name}")
 

@@ -2,9 +2,19 @@
 
 The hub has no mail access of its own. Triage is one background Hermes run (hub.start_run) that uses whatever
 mail tool the user's Hermes already has (for example a Composio Gmail connection) and answers with a JSON list.
-The run is read-only by prompt AND by construction: any approval Hermes asks for during it is denied, a question
-stops it, and nothing here can send. "Draft reply" opens an ordinary Draft card with the suggested text; that
-card's own Send is the approval. "Done" only hides the item on this card: the mailbox is never touched.
+The run is read-only by construction, not by asking nicely. Hermes' approval gate does not cover mail, MCP or
+connector write tools, and /v1/runs cannot restrict a run's tools, so the hub starts the run under a session id the
+live-cards plugin recognises (hub.start_run read_only=True) and the plugin's pre_tool_call hook refuses every tool
+in that session that is not on the read-only allowlist: an MCP or connector tool whose name says it reads and does
+not say it writes (search, list, get, fetch...), or a tool the owner listed by exact name in config.json
+"email": {"read_tools": [...]}. The terminal, code execution, files, the browser, delegation and every write-capable
+mail tool are refused. If the plugin is not connected, or Hermes does not run the job under that session, triage
+does not run at all. On top of that any approval asked for during the run is denied and a question stops it.
+"Draft reply" opens an ordinary Draft card with the suggested text; that card's own Send (a tap in that card) is
+the approval. "Done" only hides the item on this card: the mailbox is never touched.
+
+What this does not cover: a mail connection that is only reachable through a general tool (a CLI run in the
+terminal, one "execute anything" tool) cannot be shown to be read-only, so triage refuses to use it.
 
 Needs: the Hermes API server key (to start the run) and a mail connection in Hermes (`mail_tool`, saved by guided
 setup only after Hermes has shown it can list mail). Either missing -> the card shows its Set up face.
@@ -187,7 +197,12 @@ async def triage():
     async def done(status, out):
         await _on_done(status, out, box.get("rid"))
     try:
-        box["rid"] = await hub.start_run(prompt(), _on_event, done)
+        box["rid"] = await hub.start_run(prompt(), _on_event, done, read_only=True)
+    except hub.ReadOnlyUnavailable as e:
+        hub.log("email: triage refused to start:", str(e))
+        _S.update(status="failed", run_id=None, error="Triage didn't run: " + str(e) + ". Check that the live-cards plugin is enabled in Hermes.")
+        _save()
+        return "failed"
     except Exception as e:
         hub.log("email: triage couldn't start", repr(e))
         _S.update(status="failed", error="Couldn't start the triage run. Is Hermes' API server up?", run_id=None)

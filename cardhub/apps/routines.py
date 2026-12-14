@@ -39,14 +39,20 @@ _jobs = {"ts": 0.0, "jobs": [], "source": "", "mtime": 0.0}
 _hist = {"ts": 0.0, "by": {}}
 
 
+_MEM = {}      # the state file's working copy (the hub writes files off the event loop: never read one back)
+
+
 def _load_state():
-    try:
-        return json.load(open(STATE))
-    except Exception:
-        return {"seen_failures": []}
+    if "s" not in _MEM:
+        try:
+            _MEM["s"] = json.load(open(STATE))
+        except Exception:
+            _MEM["s"] = {"seen_failures": []}
+    return json.loads(json.dumps(_MEM["s"]))
 
 
 def _save_state(s):
+    _MEM["s"] = json.loads(json.dumps(s))
     hub.write_private(STATE, json.dumps(s, indent=1))
 
 
@@ -325,6 +331,9 @@ async def _cli_run_bg(jid, name):
     rc, out = await _run_cmd("cron", "run", jid, "--accept-hooks", timeout=900)
     hub.log("routines: cli run", name, "rc", rc, one_line(out, 120) or "")
     _jobs["ts"] = 0
+
+
+TAP_ONLY = ("run", "pause", "resume")      # they change what Hermes does on its own: the user's tap only
 
 
 async def act(cid, action, body):

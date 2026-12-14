@@ -19,12 +19,12 @@ Auth (every route except GET /health and OPTIONS):
 
 Listens on 127.0.0.1:<port> only; phones reach it over the tailnet via `tailscale serve`.
 """
-import asyncio, base64, hashlib, hmac, importlib, importlib.util, inspect, json, os, pkgutil, re, secrets, shutil
-import sqlite3, sys, time, uuid
+import asyncio, atexit, base64, contextvars, hashlib, hmac, importlib, importlib.util, inspect, json, os, pkgutil, queue, random
+import re, secrets, shutil, signal, sqlite3, sys, threading, time, uuid
 from pathlib import Path
 from aiohttp import web, ClientSession, ClientTimeout
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 H = Path(__file__).resolve().parent
 CFG_PATH = Path(os.environ.get("CARDHUB_CONFIG") or (H / "config.json"))
 CFG = json.load(open(CFG_PATH))
@@ -84,7 +84,13 @@ def conf(app):
 
 def data_dir(app):
     """Per-app private state directory (data/<app>/). Apps never write anywhere else."""
-    d = DATA / app; d.mkdir(mode=0o700, parents=True, exist_ok=True); return d
+    d = DATA / app
+    if app not in _DIRS:       # made once, by the writer thread when called on the loop (it runs before any queued write into it)
+        _DIRS.add(app); _io(lambda: d.mkdir(mode=0o700, parents=True, exist_ok=True))
+    return d
+
+
+_DIRS = set()
 
 
 def log(*a):
@@ -100,8 +106,59 @@ def http():
 
 
 async def off_loop(fn, *a):
-    """Run blocking work (file scans, SQLite, big reads) in the default thread pool."""
+    """Run blocking work (file scans, SQLite, big reads) in the default thread pool. Queued writes land first,
+    so a worker that reads a file back never sees it stale."""
+    await flush()
     return await asyncio.get_running_loop().run_in_executor(None, fn, *a)
+
+
+# ---------------- disk writes never run on the event loop ----------------
+# Memory is the working copy (_META, _EVENTS, settings, toggles, setup); disk is the durable one. A write made
+# on the loop is handed to ONE writer thread, so writes stay in order and no request waits on a slow disk.
+# Every HTTP response waits for the queue to drain first (see gate), so "200" still means "it is on disk".
+_WQ = queue.Queue()
+_WRITER = []
+
+
+def _on_loop():
+    try:
+        asyncio.get_running_loop()
+        return True
+    except RuntimeError:
+        return False
+
+
+def _writer():
+    while True:
+        job = _WQ.get()
+        try:
+            job()
+        except Exception as e:
+            log("disk write failed", repr(e))
+        finally:
+            _WQ.task_done()
+
+
+def _io(job):
+    """Do a disk write: at once when called from a worker thread or before the loop runs, else on the writer thread."""
+    if not _on_loop():
+        return job()
+    if not _WRITER:
+        t = threading.Thread(target=_writer, name="cardhub-writer", daemon=True); t.start(); _WRITER.append(t)
+        atexit.register(_drain)         # a clean exit never drops a queued write
+    _WQ.put(job)
+
+
+def _drain(timeout=5.0):
+    end = time.time() + timeout
+    while _WQ.unfinished_tasks and time.time() < end:
+        time.sleep(0.01)
+
+
+async def flush():
+    """Wait (without blocking the loop) until every queued write is on disk."""
+    if _WQ.unfinished_tasks:
+        await asyncio.get_running_loop().run_in_executor(None, _WQ.join)
 
 
 _TASKS = set()        # strong refs, so background tasks are never garbage-collected mid-flight
@@ -125,8 +182,14 @@ def spawn(coro, app=None):
 
 
 def write_private(path, text):
-    """Atomic write, mode 0600 from the first byte (never a moment where the file is world-readable)."""
+    """Atomic write, mode 0600 from the first byte (never a moment where the file is world-readable).
+    Called on the event loop it returns at once and the write happens on the writer thread, in order."""
+    _io(lambda: _write_now(path, text))
+
+
+def _write_now(path, text):
     path = Path(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
@@ -139,6 +202,14 @@ def write_private(path, text):
         except OSError:
             pass
         raise
+
+
+def _append_now(path, line):
+    path = Path(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a") as f:
+        f.write(line)
 
 
 # ---------------- small stores: card toggles and guided-setup values ----------------
@@ -202,14 +273,27 @@ def _check(cid):
 
 
 def cdir(cid):
+    """The card's folder (created by the first write, on the writer thread: never on the loop)."""
     _check(cid)
-    d = CARDS / cid; d.mkdir(mode=0o700, exist_ok=True); return d
+    return CARDS / cid
+
+
+_LOADED = False      # load_store() has read every card: from then on memory is the whole truth
+
+
+def _cold(fn, *a):
+    """A disk read for code that runs before the store is loaded (import time, unit tests, a CLI): never on the loop."""
+    assert not (_LOADED and _on_loop()), "disk read on the event loop"
+    return fn(*a)
 
 
 def meta(cid):
-    """A copy of the card's meta ({} if it doesn't exist). Reading an unknown id never creates anything."""
+    """A copy of the card's meta ({} if it doesn't exist). Reading an unknown id never creates anything.
+    Once the store is loaded this is memory only: no file is touched on the event loop."""
     _check(cid)
     if cid not in _META:
+        if _LOADED and _on_loop():
+            return {}
         p = CARDS / cid / "meta.json"
         if not p.exists():
             return {}
@@ -223,35 +307,40 @@ def meta(cid):
 def save_meta(cid, m):
     m["v"] = m.get("v", 0) + 1; m["updated"] = time.time()
     write_private(cdir(cid) / "meta.json", json.dumps(m, indent=1))
-    _META[cid] = dict(m); _STATE.clear(); _wake(cid)      # other cards (inbox, today) summarise this one
+    _META[cid] = dict(m); _wake(cid)
+    for k in (cid, *SUMMARISERS):      # only this card and the ones that summarise others (never every card's cache)
+        _STATE.pop(k, None)
 
 
 def upd(cid, **kw):
     m = meta(cid); m.update(kw); save_meta(cid, m); return m
 
 
+def _read_events(cid):
+    p = CARDS / cid / "events.jsonl"
+    ev = []
+    if p.exists():
+        for line in open(p):
+            try:
+                ev.append(json.loads(line))
+            except ValueError:
+                pass
+    return ev
+
+
 def events(cid):
+    """The card's event log. Loaded with the store at startup; after that it is memory only."""
     _check(cid)
     if cid not in _EVENTS:
-        p = CARDS / cid / "events.jsonl"
-        ev = []
-        if p.exists():
-            for line in open(p):
-                try:
-                    ev.append(json.loads(line))
-                except ValueError:
-                    pass
-        _EVENTS[cid] = ev
+        _EVENTS[cid] = [] if (_LOADED and _on_loop()) else _cold(_read_events, cid)
     return _EVENTS[cid]
 
 
 def emit(cid, kind, text="", **extra):
     rec = {"t": time.time(), "kind": kind, "text": text, **extra}
     ev = events(cid)
-    p = cdir(cid) / "events.jsonl"
-    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    with os.fdopen(fd, "a") as f:
-        f.write(json.dumps(rec) + "\n")
+    p, line = cdir(cid) / "events.jsonl", json.dumps(rec) + "\n"
+    _io(lambda: _append_now(p, line))
     ev.append(rec); _wake(cid)
     return rec
 
@@ -280,14 +369,23 @@ def all_metas():
 
 
 def load_store():
-    """Blocking: read every card's meta once. Called off-loop at startup."""
+    """Blocking: read every card's meta and event log once. Called off-loop at startup."""
+    global _LOADED
     for d in CARDS.iterdir() if CARDS.exists() else []:
         p = d / "meta.json"
         if d.is_dir() and p.exists() and ID_RE.fullmatch(d.name):
             try:
                 _META[d.name] = json.load(open(p))
+                _EVENTS[d.name] = _read_events(d.name)
             except Exception:
                 pass
+    for f in TPL.glob("*.*"):       # templates too: a card is rendered from memory unless its template changed on disk
+        try:
+            _tpl_text(f)
+        except OSError:
+            pass
+    _load_settings(); _load_json(APPS_FILE, _TOGGLES); _load_json(SETUP_FILE, _SETUP); _load_json(PENDING_FILE, _PENDING)
+    _LOADED = True
 
 
 TPL_DIRS = [TPL]   # plus <app_dir>/templates for each configured app dir (see load_apps)
@@ -319,28 +417,63 @@ def _js(o):
     return json.dumps(o).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
 
-def write_card(cid, template, out_name=None, extra=None):
-    """Render a card file (0600). The only credential in it is this card's own scoped token."""
+_TPL = {}      # template path -> (mtime, text): re-read only when the file changed
+_STARTING = contextvars.ContextVar("cardhub_starting", default=False)     # inside an app's startup(): refresh, don't re-post
+
+
+def _tpl_text(path):
+    mt = os.stat(path).st_mtime_ns
+    hit = _TPL.get(str(path))
+    if not hit or hit[0] != mt:
+        hit = _TPL[str(path)] = (mt, Path(path).read_text())
+    return hit[1]
+
+
+def card_file(cid, post=""):
+    """Each posting of a card into the chat has its own file, so every copy knows which posting it is."""
+    return OUT / (f"{cid}.{post}.html" if post else f"{cid}.html")
+
+
+def write_card(cid, template, out_name=None, extra=None, post=None, folded=False):
+    """Render a card file (0600). The only credential in it is this card's own scoped token.
+    post: which posting this file belongs to (default: the card's current one). folded: an older posting's file
+    is rewritten to start folded, so a superseded copy never makes a request until it is tapped."""
     m = meta(cid)
-    html = find_template(template).read_text()
+    post = (m.get("post") or "") if post is None else post
+    html = _tpl_text(find_template(template))
     kind = m.get("kind") or template.rsplit(".", 1)[0]
     mod = APPS.get(kind)
     mod = mod or off_kind(kind)
     boot = {"base": BASE, "id": cid, "tok": card_token(cid), "kind": kind, "title": m.get("title") or kind.title(),
-            "icon": getattr(mod, "ICON", None) or ICONS.get(kind, "◻️"), **(extra or {})}
+            "icon": getattr(mod, "ICON", None) or ICONS.get(kind, "◻️"), "post": post, **({"folded": True} if folded else {}),
+            **(extra or {})}
     head = f'<meta http-equiv="Content-Security-Policy" content="{csp()}">'
     if "<!--GLASS-->" in html:      # shared design layer (templates/_glass.css)
-        html = html.replace("<!--GLASS-->", head + "<style>" + (TPL / "_glass.css").read_text() + "</style>", 1)
+        html = html.replace("<!--GLASS-->", head + "<style>" + _tpl_text(TPL / "_glass.css") + "</style>", 1)
     else:
         html = html.replace("<head>", "<head>" + head, 1)
     if "<!--GLASSJS-->" in html:    # shared runtime: auth'd fetch, governor, header + settings face
         html = html.replace("<!--GLASSJS-->", "<script>window.__CARD__=" + _js(boot) + ";</script><script>"
-                            + (TPL / "_glass.js").read_text() + "</script>", 1)
+                            + _tpl_text(TPL / "_glass.js") + "</script>", 1)
     # legacy placeholders, for third-party templates: __KEY__ is the scoped card token, never the admin key
     html = html.replace("__BASE__", BASE).replace("__ID__", cid).replace("__KEY__", boot["tok"])
-    out = OUT / (out_name or f"{cid}.html")
+    out = OUT / out_name if out_name else card_file(cid, post)
     write_private(out, html)
     return str(out)
+
+
+def repost(cid, template=None):
+    """A fresh copy of this card for the chat: a new post id in a file of its own. The copy posted before it is
+    superseded: its file is rewritten to start folded, and its polls are answered "retired" without any work."""
+    m = meta(cid)
+    template = template or m.get("template") or f"{m.get('kind')}.html"
+    old, post = m.get("post") or "", secrets.token_hex(3)
+    upd(cid, post=post)
+    if m.get("card"):
+        write_card(cid, template, post=old, folded=True)
+    path = write_card(cid, template)
+    upd(cid, card=path, template=template)
+    return path
 
 
 def new_card(kind, title, template="job.html", cid=None, **kw):
@@ -352,13 +485,26 @@ def new_card(kind, title, template="job.html", cid=None, **kw):
 
 
 def singleton(kind, title, template):
-    """Open (creating once) a keep-forever card whose id is its kind. Returns {"id", "card"}."""
+    """Open (creating once) a keep-forever card whose id is its kind. Returns {"id", "card"}.
+    Opened for the chat it is a new posting (see repost); from an app's startup() the current file is only refreshed."""
     if not meta(kind):
         new_card(kind, title, template=template, cid=kind, keep=True)
-    path = write_card(kind, template)
-    if meta(kind).get("card") != path:
-        upd(kind, card=path, keep=True)
+    if _STARTING.get():
+        path = write_card(kind, template)
+        if meta(kind).get("card") != path:
+            upd(kind, card=path, keep=True)
+    else:
+        path = repost(kind, template)
     return {"id": kind, "card": path}
+
+
+async def run_startup(name, mod):
+    """An app's startup(), marked so singleton() refreshes files in place instead of minting a new posting."""
+    tok = _STARTING.set(True)
+    try:
+        await mod.startup()
+    finally:
+        _STARTING.reset(tok)
 
 
 # ---------------- settings (declared per app, stored per kind with optional per-card override) ----------------
@@ -513,6 +659,17 @@ def settings_save(cid, m, body):
 OUTBOX = []            # cards for the Hermes plugin to post with ctx.post_card (no model turn, no push session)
 _OUT_SEQ = 0
 PLUGIN_SEEN = 0.0      # last time the plugin polled /api/outbox
+PLUGIN_CAPS = set()    # what that plugin said it enforces: "ro" (read-only runs), "fence2" (every browser tool), "host" (host isolation)
+RO_PREFIX = "lc-ro-"   # session id prefix of a read-only run: the plugin's pre_tool_call guard keys on it
+
+
+def plugin_connected():
+    return time.time() - PLUGIN_SEEN < 40
+
+
+def ro_guard():
+    """Is the thing that keeps a read-only run read-only actually there? (The plugin, connected, with the guard.)"""
+    return plugin_connected() and "ro" in PLUGIN_CAPS
 FENCE = {"browser": False}   # True while the user holds the agent's browser (plugin blocks browser tools)
 NOTICES = {}           # prompts waiting in other Hermes chats that we can show but not answer
 
@@ -532,7 +689,7 @@ def push_allowed(kind, cid=None, level="info"):
     return True
 
 
-async def push(text, card=None, *, kind=None, cid=None, level="info", marker=None):
+async def push(text, card=None, *, kind=None, cid=None, level="info", marker=None, force=False):
     """Tell the user something outside a turn. Never await this inside a request handler: spawn() it.
 
     failure / action -> a real phone push (`hermes send -t push`), because the user has to notice.
@@ -541,9 +698,9 @@ async def push(text, card=None, *, kind=None, cid=None, level="info", marker=Non
     """
     if kind is None and cid:
         kind = meta(cid).get("kind")
-    if not push_allowed(kind, cid, level):
+    if not force and not push_allowed(kind, cid, level):      # force: the user asked for this card just now (inbox "Open card")
         log("push held by settings:", kind or "-", level, text[:60]); return False
-    if level == "info" and card and time.time() - PLUGIN_SEEN < 40:
+    if level == "info" and card and plugin_connected() and "host" not in PLUGIN_CAPS:
         global _OUT_SEQ
         _OUT_SEQ += 1
         OUTBOX.append({"i": _OUT_SEQ, "text": text[:1900], "card": card, "cid": cid, "kind": kind, "marker": marker, "t": time.time()})
@@ -552,20 +709,86 @@ async def push(text, card=None, *, kind=None, cid=None, level="info", marker=Non
     return await phone_push(text, card, marker)
 
 
+PUSH = {"ok": None, "target": "", "why": "", "ts": 0.0}     # ok None = not known yet; False is shown on cards and in /health
+
+
+def push_targets():
+    """`hermes send -t` targets to try, in order: config "push_target" (a string or a list), default ["push"]
+    (the official hermes-mobile-app-connector plugin, installed by default on Hermes 0.23.6+)."""
+    t = CFG.get("push_target")
+    out = [str(x).strip() for x in (t if isinstance(t, list) else [t] if t else []) if re.fullmatch(r"[A-Za-z0-9_.:#@+\-]{1,120}", str(x).strip())]
+    return out or ["push"]
+
+
+def _push_why(text):
+    t = " ".join(str(text or "").split())
+    if "Unknown or unregistered" in t or "unregistered plugin platform" in t:
+        return "Hermes has no push target: the hermes-mobile-app-connector plugin is not installed or not enabled"
+    if "not configured" in t or "No home channel" in t or "no targets found" in t or "No live adapter" in t:
+        return "no phone is paired with Hermes yet (open the Hermes mobile app and pair it)"
+    return (t.replace("hermes send:", "").strip()[:160] or "hermes send failed")
+
+
+def _set_push(ok, target="", why=""):
+    was = PUSH["ok"]
+    PUSH.update(ok=ok, target=target if ok else "", why="" if ok else why, ts=time.time())
+    if was != ok:
+        log("push", f"available via {target}" if ok else f"UNAVAILABLE: {why}")
+        changed()
+
+
+async def _hermes(*args, timeout=90):
+    p = await asyncio.create_subprocess_exec(HERMES, *args, cwd=str(Path.home()), stdin=asyncio.subprocess.DEVNULL,
+                                             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    out, _ = await asyncio.wait_for(p.communicate(), timeout)
+    return p.returncode, out.decode(errors="ignore")
+
+
+async def push_probe():
+    """Is any push target usable? `hermes send --list <platform>` exits 0 when the platform exists and has somewhere
+    to send. Run at startup and now and then, so a card can say "push unavailable" before a push is ever lost."""
+    if CFG.get("push") is False:
+        return
+    why = ""
+    for t in push_targets():
+        try:
+            code, out = await _hermes("send", "--list", t.split(":")[0], timeout=60)
+        except Exception as e:
+            code, out = 1, f"couldn't run hermes ({type(e).__name__})"
+        if code == 0:
+            return _set_push(True, t)
+        why = why or _push_why(out)
+    _set_push(False, why=why)
+
+
 async def phone_push(text, card=None, marker=None):
+    """A real phone push through the first target that takes it. Never silent: a failure is logged, remembered in
+    PUSH and shown on the cards."""
     body = text + (f"\n\n::preview{{file=\"{card}\"}}" if card else "")
-    try:
-        p = await asyncio.create_subprocess_exec(HERMES, "send", "-t", "push", body, cwd=str(Path.home()),
-                                                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-                                                 stderr=asyncio.subprocess.STDOUT)
-        out, _ = await asyncio.wait_for(p.communicate(), 90)
-        ok = b"Sent to push" in out
-        log("push", "ok" if ok else out[-200:])
-        if marker:
-            spawn(cleanup_push_sessions(marker))
-        return ok
-    except Exception as e:
-        log("push error", repr(e)); return False
+    targets = push_targets()
+    if PUSH["ok"] and PUSH["target"] in targets:      # the one that worked last time goes first
+        targets = [PUSH["target"]] + [t for t in targets if t != PUSH["target"]]
+    why = ""
+    for t in targets:
+        try:
+            code, out = await _hermes("send", "-t", t, body)
+        except Exception as e:
+            code, out = 1, f"couldn't run hermes ({type(e).__name__})"
+        if code == 0:
+            _set_push(True, t)
+            if marker:
+                spawn(cleanup_push_sessions(marker))
+            return True
+        why = why or _push_why(out)
+    _set_push(False, why=why)
+    return False
+
+
+def push_note():
+    """What a card shows when pushes can't be delivered, or None."""
+    if PUSH["ok"] is False and CFG.get("push") is not False:
+        return {"ok": False, "why": PUSH["why"]}
+    return None
 
 
 def set_fence(name, on):
@@ -575,9 +798,12 @@ def set_fence(name, on):
 
 async def scheduled_pushes():
     """Daily "send me this card at HH:MM" for the one-per-install cards. Honours push policy and mute."""
-    sent = {}
+    sent, tick = {}, 0
     while True:
         await asyncio.sleep(20)
+        tick += 1
+        if tick % 30 == 0 and PUSH["ok"] is not True:      # every 10 minutes while push is down: has it come back?
+            spawn(push_probe())                            # (while it works, every real push re-checks it for free)
         try:
             now = time.localtime()
             hm, day = time.strftime("%H:%M", now), time.strftime("%Y-%m-%d", now)
@@ -591,7 +817,7 @@ async def scheduled_pushes():
                 sent[cid] = day
                 if s.get("push") != "never":      # a card you asked for daily is not a "failure": only Never/mute stop it
                     tpl = m.get("template") or f"{kind}.html"
-                    spawn(push(f"{m.get('title') or kind.title()}: your daily card", write_card(cid, tpl), kind=kind, cid=cid,
+                    spawn(push(f"{m.get('title') or kind.title()}: your daily card", repost(cid, tpl), kind=kind, cid=cid,
                                level="action", marker=f"{m.get('title') or kind.title()}: your daily card"))
         except Exception as e:
             log("scheduled push error", repr(e))
@@ -602,10 +828,26 @@ async def scheduled_pushes():
 # (read-only, only the rows added since last time) and count the user's messages after each card was posted.
 # The card's poll then says "retired", and the card folds to its header and makes zero requests.
 FOLD_FILE = DATA / "fold.json"
-FOLD = {"last_id": None, "cards": {}}      # cards: cid -> {"s": session id, "m": message id of the post, "n": user messages since}
+FOLD = {"last_id": None, "cards": {}}      # cards: "<cid>" or "<cid>.<post>" -> {"s": session id, "m": message id of the post, "n": user messages since}
 FOLD_EVERY = float(CFG.get("fold_interval") or 15)
 FINISHED = {"done", "ended", "completed", "saved", "cancelled", "sent", "discarded", "gaveup", "failed", "stopped", "expired"}
-_CARD_REF = re.compile(re.escape(str(OUT)) + r"/([A-Za-z0-9_\-]{2,80})\.html")
+_CARD_REF = re.compile(re.escape(str(OUT)) + r"/([A-Za-z0-9_\-]{2,80}(?:\.[0-9a-f]{6})?)\.html")
+
+
+def _posted_paths(role, content, kind, dmeta):
+    """Card files this message put in the chat. Two shapes: an assistant message with the ::preview line in its
+    text, and a card the plugin posted with ctx.post_card, which Hermes stores as a role "user" row with
+    display_kind "plugin_card", a placeholder as content, and the file path in display_metadata (JSON):
+    {"plugin_card": {"directive": {"name": "preview", "attrs": {"file": "<path>"}}}}."""
+    if kind == "plugin_card":
+        try:
+            f = ((json.loads(dmeta or "{}").get("plugin_card") or {}).get("directive") or {}).get("attrs", {}).get("file")
+        except (ValueError, AttributeError):
+            f = None
+        return set(_CARD_REF.findall(str(f))) if f else set()
+    if role == "assistant" and isinstance(content, str) and str(OUT) in content:
+        return set(_CARD_REF.findall(content))
+    return set()
 
 
 def _fold_scan():
@@ -617,15 +859,17 @@ def _fold_scan():
         if FOLD["last_id"] is None:      # first run: start near the end
             top = db.execute("select max(id) from messages").fetchone()[0] or 0
             FOLD["last_id"] = max(0, int(top) - 400)
+        have = {r[1] for r in db.execute("pragma table_info(messages)")}       # older Hermes: no display_* columns
+        extra = ", display_kind, display_metadata" if {"display_kind", "display_metadata"} <= have else ", null, null"
         changed = False
         while True:
-            rows = db.execute("select id, session_id, role, content from messages where id > ? order by id limit 2000", (FOLD["last_id"],)).fetchall()
-            for mid, sid, role, content in rows:
+            rows = db.execute(f"select id, session_id, role, content{extra} from messages where id > ? order by id limit 2000", (FOLD["last_id"],)).fetchall()
+            for mid, sid, role, content, kind, dmeta in rows:
                 FOLD["last_id"] = mid
-                if role == "assistant" and isinstance(content, str) and str(OUT) in content:
-                    for cid in set(_CARD_REF.findall(content)):
-                        FOLD["cards"][cid] = {"s": sid, "m": mid, "n": 0}; changed = True     # the latest post wins
-                elif role == "user":
+                posted = _posted_paths(role, content, kind, dmeta)
+                for cid in posted:
+                    FOLD["cards"][cid] = {"s": sid, "m": mid, "n": 0}; changed = True     # the latest post wins
+                if role == "user" and not kind and not posted:      # a row with a display_kind is a note or a card, not the user typing
                     for c in FOLD["cards"].values():
                         if c["s"] == sid and c["m"] < mid:
                             c["n"] += 1; changed = True
@@ -645,11 +889,11 @@ def _fold_load():
 
 
 async def fold_loop():
-    _fold_load()
+    await off_loop(_fold_load)
     while True:
         try:
             if await off_loop(_fold_scan):
-                for cid in [c for c in FOLD["cards"] if c not in _META]:
+                for cid in [c for c in FOLD["cards"] if c.split(".")[0] not in _META]:
                     FOLD["cards"].pop(cid, None)        # pruned cards
                 write_private(FOLD_FILE, json.dumps(FOLD))
         except Exception as e:
@@ -657,9 +901,14 @@ async def fold_loop():
         await asyncio.sleep(FOLD_EVERY)
 
 
-def fold_state(cid, m, st=None):
-    """(retired, msgs_after). A card never posted in a tracked chat has no count: only the battery governor applies."""
-    c = FOLD["cards"].get(cid)
+def fold_state(cid, m, st=None, post=None):
+    """(retired, msgs_after) for one posting of a card. An older posting than the card's current one is always
+    retired: only the newest copy of a card is ever live. A card never posted in a tracked chat has no count:
+    only the battery governor applies."""
+    cur = m.get("post") or ""
+    if (post or "") != cur:
+        return True, None
+    c = FOLD["cards"].get(f"{cid}.{cur}" if cur else cid)
     if not c:
         return False, None
     n = int(c["n"])
@@ -694,12 +943,13 @@ def _state_db_rows(sql, args):
         log("state.db read failed", repr(e)); return []
 
 
-async def cleanup_run_sessions(run_id, delay=20):
-    """A run's session id == run_id. Also removes subagent children of it."""
+async def cleanup_run_sessions(run_id, sid=None, delay=20):
+    """A run's session id is its run_id unless we chose one (sid). Also removes subagent children of it."""
     try:
         await asyncio.sleep(delay)
-        kids = await off_loop(_state_db_rows, "select id from sessions where parent_session_id=?", (run_id,))
-        await delete_sessions(kids + [run_id])
+        ids = [run_id] + ([sid] if sid else [])
+        kids = [k for i in ids for k in await off_loop(_state_db_rows, "select id from sessions where parent_session_id=?", (i,))]
+        await delete_sessions(kids + ids)
         log("cleanup run", run_id, "children", len(kids))
     except Exception as e:
         log("cleanup run error", repr(e))
@@ -736,13 +986,38 @@ async def api_post(path, body):
     return await api_call("POST", path, body)
 
 
-async def start_run(prompt, on_event, on_done, idem=None):
-    """Start a Hermes run; stream its events to on_event(ev) and call on_done(status, output). Returns run_id."""
-    st, r = await api_call("POST", "/v1/runs", {"input": prompt}, headers={"Idempotency-Key": idem or uuid.uuid4().hex})
+class ReadOnlyUnavailable(RuntimeError):
+    """A read-only run was asked for, and nothing is in place to enforce it. Nothing was started (or it was stopped)."""
+
+
+async def start_run(prompt, on_event, on_done, idem=None, read_only=False):
+    """Start a Hermes run; stream its events to on_event(ev) and call on_done(status, output). Returns run_id.
+
+    read_only=True: /v1/runs has no per-run toolset or tool allowlist, and Hermes' approval gate does not cover
+    mail, MCP or connector write tools. So the run is given a session id of our own (RO_PREFIX...), and the
+    live-cards plugin's pre_tool_call hook refuses every tool in such a session that is not on the read-only
+    allowlist. It is refused here unless that plugin is connected and says it has the guard, and it is stopped
+    at once if Hermes did not put the run under the session id we asked for."""
+    body, sid = {"input": prompt}, None
+    if read_only:
+        if not ro_guard():
+            raise ReadOnlyUnavailable("the live-cards plugin is not connected to Hermes, and it is what keeps this run read-only")
+        sid = RO_PREFIX + uuid.uuid4().hex
+        body["session_id"] = sid
+    st, r = await api_call("POST", "/v1/runs", body, headers={"Idempotency-Key": idem or uuid.uuid4().hex})
     if st >= 300 or not r.get("run_id"):
         raise RuntimeError(f"run start failed {st}: {str(r)[:200]}")
     rid = r["run_id"]
-    spawn(follow_run(rid, on_event, on_done))
+    if read_only:
+        try:
+            _, d = await api_call("GET", f"/v1/runs/{rid}", timeout=10)
+        except Exception:
+            d = {}
+        if (r.get("session_id") or d.get("session_id")) != sid:
+            await run_control(rid, "stop")
+            spawn(cleanup_run_sessions(rid, sid))
+            raise ReadOnlyUnavailable("this Hermes did not run it under the read-only session, so it was stopped")
+    spawn(follow_run(rid, on_event, on_done, sid))
     return rid
 
 
@@ -770,7 +1045,7 @@ async def _sse(rid):
                         yield ev
 
 
-async def follow_run(rid, on_event, on_done):
+async def follow_run(rid, on_event, on_done, sid=None):
     """Consume a run until it really ends. A dropped stream is re-attached (the run keeps going server-side)."""
     status, out, tries = None, "", 0
     try:
@@ -805,7 +1080,7 @@ async def follow_run(rid, on_event, on_done):
         try:
             await on_done(status or "failed", out)
         finally:
-            spawn(cleanup_run_sessions(rid))
+            spawn(cleanup_run_sessions(rid, sid))
 
 
 def run_event_to_card(cid):
@@ -1178,7 +1453,7 @@ async def set_app(name, on):
             if name not in MODS:
                 raise RuntimeError("it did not load")
             if hasattr(MODS[name], "startup"):
-                await MODS[name].startup()
+                await run_startup(name, MODS[name])
         except Exception as e:
             log("enable failed", name, repr(e))
             _unregister(name)
@@ -1243,7 +1518,7 @@ def setup_bundle(name, reqs):
 
 async def catalog():
     """Every listable card: tier, blurb, on/off, what it needs. Server-only apps are never listed."""
-    out = [{**JOB_ENTRY, "ready": True, "requires": [
+    out = [{**JOB_ENTRY, "ready": True, "hidden": False, "line": "", "confirm": None, "requires": [
         {"id": "api", "label": "Hermes API server key", "ok": bool(API_KEY), "optional": True, "section": None,
          "why": "Lets Hermes hand a whole task to a background run that drives its own card."}]}]
     for name, mod in CATALOG.items():
@@ -1251,9 +1526,14 @@ async def catalog():
             continue
         reqs = await requirements(name)
         tier = app_tier(mod)
+        ready = all(r["ok"] or r["optional"] for r in reqs)
         out.append({"name": name, "title": app_title(mod), "icon": getattr(mod, "ICON", "◻️"), "tier": tier,
                     "blurb": str(getattr(mod, "BLURB", ""))[:160], "enabled": name in MODS, "locked": tier == "core",
-                    "open": bool(getattr(mod, "OPEN", hasattr(mod, "CID"))), "ready": all(r["ok"] or r["optional"] for r in reqs),
+                    "open": bool(getattr(mod, "OPEN", hasattr(mod, "CID"))), "ready": ready,
+                    # HIDE_UNTIL_READY: no row, no badge and no "needs setup" count until its requirements pass:
+                    # just one quiet line (STORE_LINE) with a Set up button
+                    "hidden": bool(getattr(mod, "HIDE_UNTIL_READY", False)) and not ready,
+                    "line": str(getattr(mod, "STORE_LINE", ""))[:160], "confirm": confirm_bundle(name),
                     "requires": [{k: r[k] for k in ("id", "label", "why", "ok", "optional", "section")} for r in reqs]})
     out.sort(key=lambda c: (TIER_ORDER[c["tier"]], c["title"].lower()))
     return out
@@ -1264,39 +1544,100 @@ async def catalog():
 FORBIDDEN_SETUP = re.compile(r"key|token|secret|password|passwd|command|cmd|script|exec", re.I)
 
 
-def setup_save(name, values):
+# Sensitive values (SETUP field "confirm": True, and anything that names a service address) decide where a call,
+# a token or a deploy goes. The agent may only PROPOSE them: the change is staged and applied by the user's tap on
+# a confirm face that shows the old value next to the new one (act setup_confirm, card token only).
+PENDING_FILE = DATA / "setup_pending.json"     # {app: {"nonce", "at", "changes": {id: value}}}
+_PENDING = {}
+_ADDRESS = re.compile(r"(^|_)(url|uri|base|origin|endpoint|webhook|address|host)($|_)", re.I)
+
+
+def setup_fields(name):
     mod = CATALOG.get(name)
-    fields = {f["id"]: f for f in (getattr(mod, "SETUP", None) or []) if isinstance(f, dict) and f.get("id")}
+    return {f["id"]: f for f in (getattr(mod, "SETUP", None) or []) if isinstance(f, dict) and f.get("id")}
+
+
+def sensitive(f):
+    return bool(f.get("confirm")) or bool(_ADDRESS.search(str(f.get("id") or "")))
+
+
+def _show_value(v):
+    return ", ".join(str(x) for x in v)[:300] if isinstance(v, list) else ("" if v is None else str(v)[:300])
+
+
+def confirm_bundle(name):
+    """What a confirm face shows for this app's staged changes, or None."""
+    p = _PENDING.get(name)
+    fields = setup_fields(name)
+    if not p or not p.get("changes") or name not in CATALOG:
+        return None
+    cur = conf(name)
+    return {"app": name, "title": app_title(CATALOG[name]), "nonce": p["nonce"], "at": p.get("at", 0),
+            "items": [{"id": k, "label": str((fields.get(k) or {}).get("label") or k)[:60], "old": _show_value(cur.get(k)),
+                       "new": _show_value(v)} for k, v in p["changes"].items()]}
+
+
+def setup_save(name, values, tapped=False):
+    """Validate and save guided-setup values. Returns (stored values, ids staged for the user's confirm tap)."""
+    mod = CATALOG.get(name)
+    fields = setup_fields(name)
     if mod is None or not fields:
         raise web.HTTPNotFound(text="that card has nothing to set up this way")
-    store = dict(_SETUP.get(name) or {})
+    store, staged = dict(_SETUP.get(name) or {}), {}
     for k, v in (values or {}).items():
         f = fields.get(k)
         if f is None or FORBIDDEN_SETUP.search(k):
-            raise web.HTTPBadRequest(text=f"'{k}' can't be set here. Secrets go through a vault card; commands and URLs of "
-                                          f"services stay in config.json. Settable: {', '.join(sorted(fields)) or 'nothing'}")
+            raise web.HTTPBadRequest(text=f"'{k}' can't be set here. Secrets go through a vault card; commands "
+                                          f"stay in config.json. Settable: {', '.join(sorted(fields)) or 'nothing'}")
         if v in (None, "", []):
-            store.pop(k, None); continue
-        t = f.get("type") or "text"
-        if t == "list":
-            v = [str(x).strip()[:300] for x in (v if isinstance(v, list) else str(v).split(",")) if str(x).strip()][:50]
-            bad = [x for x in v if f.get("pattern") and not re.fullmatch(f["pattern"], x)]
-        elif t == "number":
-            try:
-                v = float(v); v = int(v) if v.is_integer() else v
-            except (TypeError, ValueError):
-                raise web.HTTPBadRequest(text=f"'{k}' must be a number")
-            bad = []
+            v = None
         else:
-            v = str(v).strip()[:500]
-            bad = [v] if f.get("pattern") and not re.fullmatch(f["pattern"], v) else []
-        if bad:
-            raise web.HTTPBadRequest(text=f"'{k}' doesn't look right: {str(bad[0])[:60]!r}. {f.get('hint') or ''}".strip())
-        store[k] = v
+            t = f.get("type") or "text"
+            if t == "list":
+                v = [str(x).strip()[:300] for x in (v if isinstance(v, list) else str(v).split(",")) if str(x).strip()][:50]
+                bad = [x for x in v if f.get("pattern") and not re.fullmatch(f["pattern"], x)]
+            elif t == "number":
+                try:
+                    v = float(v); v = int(v) if v.is_integer() else v
+                except (TypeError, ValueError):
+                    raise web.HTTPBadRequest(text=f"'{k}' must be a number")
+                bad = []
+            else:
+                v = str(v).strip()[:500]
+                bad = [v] if f.get("pattern") and not re.fullmatch(f["pattern"], v) else []
+            if bad:
+                raise web.HTTPBadRequest(text=f"'{k}' doesn't look right: {str(bad[0])[:60]!r}. {f.get('hint') or ''}".strip())
+        if sensitive(f) and not tapped:
+            if v != conf(name).get(k) and not (v is None and k not in conf(name)):
+                staged[k] = v
+            continue
+        store.pop(k, None) if v is None else store.__setitem__(k, v)
     _SETUP[name] = store
     write_private(SETUP_FILE, json.dumps(_SETUP, indent=1))
+    if staged:
+        old = (_PENDING.get(name) or {}).get("changes") or {}
+        _PENDING[name] = {"nonce": secrets.token_hex(8), "at": time.time(), "changes": {**old, **staged}}
+        write_private(PENDING_FILE, json.dumps(_PENDING, indent=1))
     changed()
-    return store
+    return store, sorted(staged)
+
+
+def setup_decide(name, nonce, ok):
+    """The user's tap on a confirm face: apply the staged changes exactly as shown, or drop them."""
+    p = _PENDING.get(name)
+    if not p or not _eq(str(nonce or ""), p["nonce"]):
+        raise web.HTTPConflict(text="That change is no longer waiting. Look at the card again.")
+    _PENDING.pop(name, None)
+    write_private(PENDING_FILE, json.dumps(_PENDING, indent=1))
+    if ok:
+        store = dict(_SETUP.get(name) or {})
+        for k, v in p["changes"].items():
+            store.pop(k, None) if v is None else store.__setitem__(k, v)
+        _SETUP[name] = store
+        write_private(SETUP_FILE, json.dumps(_SETUP, indent=1))
+        log("setup confirmed by a tap:", name, sorted(p["changes"]))
+    changed()
+    return "saved" if ok else "dropped"
 
 
 # ---------------- secrets: only ever from the Hermes vault (or config.json "secrets"), never from a card or chat ----------------
@@ -1319,52 +1660,125 @@ async def vault_io(cmd, payload=None, timeout=30):
         return {"ok": False, "error": "The vault didn't accept it. Nothing was saved."}
 
 
-def _site(url):
-    m = re.match(r"(https?://[^/?#]+)", str(url or "").strip().lower())
-    return m.group(1) if m else ""
+def norm_origin(url):
+    """scheme://host[:port], lower-case, default ports (80, 443) dropped. "" unless it is a plain http(s) origin:
+    userinfo (https://good.example@evil.example) is refused, never guessed at."""
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(str(url or "").strip())
+        port = u.port
+    except ValueError:
+        return ""
+    if u.scheme.lower() not in ("http", "https") or not u.hostname or u.username is not None or u.password is not None:
+        return ""
+    scheme, host = u.scheme.lower(), u.hostname.lower()
+    host = f"[{host}]" if ":" in host else host
+    return f"{scheme}://{host}" + (f":{port}" if port and port != {"http": 80, "https": 443}[scheme] else "")
+
+
+_site = norm_origin
+API_SUFFIX = ".api-token.invalid"
+
+
+def api_origin(origin):
+    """Where an API token for `origin` is filed in the vault. Hermes' vault only has the kinds login / payment /
+    address, so "API token" is made a kind of its own by its address: a name under .invalid that is derived from
+    the real origin and that no page can ever have. Hermes' browser vault tool and the takeover card fill a login
+    only on a page whose origin matches the item exactly, so a token filed here can never be typed into a site;
+    and the hub looks a token up only by this exact name, so it is only ever sent to the origin it was saved for."""
+    o = norm_origin(origin)
+    if not o:
+        return ""
+    slug = re.sub(r"[^a-z0-9]+", "-", o.split("://", 1)[1]).strip("-")[:40]
+    return f"https://{slug}-{hashlib.sha256(o.encode()).hexdigest()[:12]}{API_SUFFIX}"
+
+
+def _is_api(item):
+    """Filed as an API token: by address (1.1.1+), or the "token@host" identifier 1.1.0 gave a token saved without one."""
+    return (any(str(o or "").endswith(API_SUFFIX) for o in (item.get("origins") or [item.get("origin")]))
+            or str(item.get("identifier") or "").startswith("token@"))
 
 
 def _cfg_secret(origin):
     for k, v in (CFG.get("secrets") or {}).items():
-        if _site(k) == _site(origin) and isinstance(v, dict) and v.get("password"):
+        if norm_origin(k) and norm_origin(k) == norm_origin(origin) and isinstance(v, dict) and v.get("password"):
             return {"identifier": str(v.get("identifier") or ""), "password": str(v["password"])}
     return None
 
 
-async def vault_logins():
-    """Metadata of the vault's logins (never a secret), cached 15s."""
+async def _vault_items():
+    """Metadata of everything in the vault (never a secret), cached 15s."""
     if time.time() - _VLIST["ts"] > 15:
         r = await vault_io("list", timeout=15)
-        _VLIST.update(ts=time.time(), items=[i for i in (r.get("items") or []) if i.get("kind") == "login"] if r.get("ok") else [])
+        _VLIST.update(ts=time.time(), items=list(r.get("items") or []) if r.get("ok") else [])
     return _VLIST["items"]
+
+
+async def vault_logins():
+    """The vault's website logins: what the takeover card may offer to fill. API tokens are never among them."""
+    return [i for i in await _vault_items() if i.get("kind") == "login" and not _is_api(i)]
+
+
+async def _find_secret(origin, kind):
+    """The NEWEST vault item of this kind saved for exactly this origin (a rotated token must win), or None."""
+    o = norm_origin(origin)
+    want = api_origin(o) if kind == "api" else o
+    best = None
+    for n, i in enumerate(await _vault_items()):
+        if not o or i.get("kind") != "login" or _is_api(i) != (kind == "api"):
+            continue
+        origins = {norm_origin(x) for x in (i.get("origins") or [i.get("origin")]) if x}
+        if want in origins or (kind == "api" and o in origins):       # the second form: a 1.1.0 "token@host" item
+            rank = (float(i.get("created_at") or 0), n)               # the vault lists oldest first
+            if best is None or rank > best[0]:
+                best = (rank, i)
+    return best[1] if best else None
+
+
+_SECRETS = {}      # (origin, kind) -> (expires, secret): only while a long task asked for a short lease (ttl)
 
 
 def vault_changed():
     _VLIST["ts"] = 0.0
+    _SECRETS.clear()
     changed()
 
 
-async def has_secret(origin):
-    """Is a login/token saved for this site? Cheap enough for a requirement check."""
-    if not _site(origin):
+def forget_secrets():
+    _SECRETS.clear()
+
+
+async def has_secret(origin, kind="api"):
+    """Is an API token (kind "api", the default) or a website login (kind "login") saved for exactly this origin?
+    Cheap enough for a requirement check."""
+    if not norm_origin(origin):
         return False
-    if _cfg_secret(origin):
+    if kind == "api" and _cfg_secret(origin):
         return True
-    return any(_site(o) == _site(origin) for i in await vault_logins() for o in (i.get("origins") or [i.get("origin")]))
+    return await _find_secret(origin, kind) is not None
 
 
-async def get_secret(origin):
-    """{"identifier", "password"} for this site, or None. Resolved at the moment of use: never cached, logged,
-    written to a card, or returned over HTTP."""
-    hit = _cfg_secret(origin)
-    if hit:
-        return hit
-    for i in await vault_logins():
-        if any(_site(o) == _site(origin) for o in (i.get("origins") or [i.get("origin")])):
+async def get_secret(origin, kind="api", ttl=0):
+    """{"identifier", "password"} saved for exactly this origin, under exactly this kind, or None. An API lookup
+    never returns a website login and a login lookup never returns an API token. Resolved at the moment of use and
+    never logged, written to a card, or returned over HTTP. ttl > 0 keeps it in memory for that many seconds (max
+    300): a live call polls its provider every few seconds, and that must not start a new interpreter each time."""
+    key = (norm_origin(origin), kind)
+    if not key[0]:
+        return None
+    hit = _SECRETS.get(key)
+    if hit and hit[0] > time.time():
+        return hit[1]
+    val = _cfg_secret(origin) if kind == "api" else None
+    if val is None:
+        i = await _find_secret(origin, kind)
+        if i:
             r = await vault_io("resolve", {"id": i["id"]})
             if r.get("ok") and r.get("password"):
-                return {"identifier": str(r.get("identifier") or ""), "password": str(r["password"])}
-    return None
+                val = {"identifier": str(r.get("identifier") or ""), "password": str(r["password"])}
+    if val and ttl > 0:
+        _SECRETS[key] = (time.time() + min(float(ttl), 300.0), val)
+    return val
 
 
 async def _call_hook(mod, hook):
@@ -1412,7 +1826,8 @@ async def collect_waiting():
 
     Item shape: {id, app, app_label, owner_cid, title, why, updated, low_risk,
                  actions: [{label, action, payload, style, low_risk?}], say?}
-    Actions are POSTed by the inbox card to /k/<owner_cid>/act/<action>, i.e. the owner app's own handler.
+    The inbox card never gets another card's token: it asks the hub to press one of these exact actions
+    (apps/inbox.py), and anything that needs a tap (needs_tap) is only ever pressed in the owner card itself.
     `updated` must be a stable timestamp (when the thing started waiting), never "now".
     """
     items = []
@@ -1426,6 +1841,13 @@ async def collect_waiting():
         items += _generic_waiting()
     except Exception as e:
         log("generic waiting error", repr(e))
+    for name in list(_PENDING):                # sensitive setup values the agent proposed: confirmed only in a card
+        cb = confirm_bundle(name)
+        if cb and "cards" in _META:
+            items.append({"id": f"setup:{name}:{cb['nonce']}", "app": "cards", "app_label": "Setup", "owner_cid": "cards",
+                          "title": f"Confirm a change to {cb['title']} setup", "updated": cb["at"], "low_risk": False,
+                          "why": "\n".join(f"{i['label']}: {i['old'] or 'not set'} → {i['new'] or 'not set'}" for i in cb["items"]),
+                          "actions": [{"label": "Review", "action": "setup_confirm", "payload": {}, "style": "orange"}]})
     for nid, n in list(NOTICES.items()):       # prompts open in other Hermes chats: visible here, answered there
         if time.time() - n.get("t", 0) > 3600:
             NOTICES.pop(nid, None); continue
@@ -1480,7 +1902,7 @@ async def h_reload(req):
     _STATE.clear()
     for n in names:
         if b.get("startup") and hasattr(MODS[n], "startup"):
-            spawn(MODS[n].startup(), app=n)
+            spawn(run_startup(n, MODS[n]), app=n)
     return web.json_response({"reloaded": names})
 
 
@@ -1500,9 +1922,10 @@ async def h_cards(req):
         for r in c["requires"]:
             r["how"] = hows.get(r["id"], "")
         mod = CATALOG.get(c["name"])
-        c["settable"] = [{k: f.get(k) for k in ("id", "label", "hint", "type") if f.get(k)} for f in (getattr(mod, "SETUP", None) or [])]
+        c["settable"] = [{**{k: f.get(k) for k in ("id", "label", "hint", "type") if f.get(k)}, **({"needs_confirm": True} if sensitive(f) else {})}
+                         for f in (getattr(mod, "SETUP", None) or [])]
         c["agent_actions"] = list(getattr(mod, "AGENT_ACTIONS", ()))
-    return web.json_response({"cards": cards})
+    return web.json_response({"cards": cards, "push": {k: PUSH[k] for k in ("ok", "target", "why")}})
 
 
 async def h_setup(req):
@@ -1513,7 +1936,7 @@ async def h_setup(req):
         raise web.HTTPNotFound(text="no such card")
     b = await req.json() if req.can_read_body else {}
     b = b if isinstance(b, dict) else {}
-    saved = setup_save(name, b["values"]) if b.get("values") else None
+    saved, staged = setup_save(name, b["values"]) if b.get("values") else (None, [])
     _REQ.pop(name, None)
     reqs = [dict(r) for r in await requirements(name)]
     if b.get("verify"):
@@ -1530,6 +1953,9 @@ async def h_setup(req):
     out = {"app": name, "enabled": name in MODS, "ready": all(r["ok"] or r["optional"] for r in reqs), "requires": reqs}
     if saved is not None:
         out["saved"] = sorted(saved)
+    if staged:      # the agent proposed a sensitive value: nothing changed until the user confirms it in a card
+        out["needs_confirm"] = staged
+    out["confirm"] = confirm_bundle(name)
     return web.json_response(out)
 
 
@@ -1577,6 +2003,7 @@ async def h_outbox(req):
     browser fence. Returns as soon as either changes."""
     global PLUGIN_SEEN
     PLUGIN_SEEN = time.time()
+    PLUGIN_CAPS.clear(); PLUGIN_CAPS.update(c for c in req.query.get("caps", "").split(",") if c)
     since = int(req.query.get("since", 0))
     fence = req.query.get("fence", "")
     end = time.time() + 25
@@ -1673,6 +2100,7 @@ async def gate(req, handler):
             resp = await handler(req)
     except web.HTTPException as e:   # error responses need CORS headers too, or the card only sees "failed to fetch"
         resp = e
+    await flush()                    # the answer leaves only once what it reports is on disk
     resp.headers.update(CORS)
     if isinstance(resp, web.HTTPException):
         raise resp
@@ -1682,6 +2110,7 @@ async def gate(req, handler):
 PUBLIC = ("id", "kind", "title", "subtitle", "phase", "created", "started", "ended", "progress", "approval", "question",
           "result", "error", "actions", "v", "origin")
 _STATE = {}    # cid -> (ts, state): thirty old copies of one card polling together cost one state() call per second
+SUMMARISERS = ("inbox", "today", "cards")     # cards whose state is built from other cards: dropped when any card changes
 
 
 async def card_state(cid, m):
@@ -1705,6 +2134,11 @@ async def h_get(req):
         since = max(0, int(req.query.get("since", 0)))
     except ValueError:
         since = 0
+    post = req.query.get("post", "")
+    if req.query.get("peek"):       # a copy's first look after it mounts: a retired one learns so without any app work
+        retired, n = fold_state(cid, m, None, post)
+        if retired:
+            return web.json_response({"id": cid, "title": m.get("title"), "peek": True, "retired": True, "msgs_after": n, "now": time.time()})
     ev = events(cid)
     out = {**{k: m.get(k) for k in PUBLIC}, "events": ev[since:], "n": len(ev), "now": time.time()}
     for k in ("approval", "question"):        # the protocol ids stay server-side
@@ -1720,6 +2154,8 @@ async def h_get(req):
         setup = setup_bundle(mod.__cardhub_name__, await requirements(mod.__cardhub_name__))
         if setup:
             out["setup"] = setup
+    if mod is not None and _PENDING.get(getattr(mod, "__cardhub_name__", "")):
+        out["confirm"] = confirm_bundle(mod.__cardhub_name__)
     # a card that still needs setup never runs its app code: it shows the checklist instead of failing
     st = None if (setup and not setup["ready"]) else await card_state(cid, m)
     if st is not None:
@@ -1727,11 +2163,49 @@ async def h_get(req):
         if sv != req.query.get("sv"):
             out["state"] = st
         out["sv"] = sv
-    out["retired"], out["msgs_after"] = fold_state(cid, m, st)
+    out["retired"], out["msgs_after"] = fold_state(cid, m, st, post)
     if str(_SET["v"]) != req.query.get("cv"):
         out["cfg"] = settings_bundle(cid, m)
     out["cv"] = _SET["v"]
+    pn = push_note()
+    if pn and settings_for(m.get("kind"), cid).get("push") != "never":
+        out["push"] = pn
     return web.json_response(out)
+
+
+SETUP_ACTS = ("setup_confirm", "setup_reject")
+
+
+def needs_tap(m, action, body=None):
+    """Does this action change something outside the card, so that only a tap in that card may do it (its own
+    token: never the admin key, a script, the agent, or the inbox)? Apps list theirs in TAP_ONLY. A job card's
+    approval is one too, unless it is a refusal; so is confirming a sensitive setup change."""
+    if action == "setup_confirm":
+        return True
+    mod = APPS.get(m.get("kind"))
+    if mod is not None:
+        return action in getattr(mod, "TAP_ONLY", ())
+    if action == "approval":
+        return str((body or {}).get("choice") or "deny") not in ("deny", "reject")
+    return False
+
+
+async def press(cid, action, b):
+    """Run one action on a card through its own handler. h_act (a tap, or the admin key for what it may do) and
+    the inbox's proxy both end here, after their own checks."""
+    m = meta(cid)
+    mod = APPS.get(m.get("kind"))
+    if mod is None and off_kind(m.get("kind")) is not None:
+        raise web.HTTPConflict(text="This card is switched off. Turn it on in the Cards card.")
+    _STATE.pop(cid, None)
+    try:
+        if mod and hasattr(mod, "act"):
+            res = await mod.act(cid, action, b)
+            if res is not None:
+                return str(res)
+        return await act_generic(cid, action, b)
+    finally:
+        _STATE.pop(cid, None)
 
 
 async def h_act(req):
@@ -1746,33 +2220,30 @@ async def h_act(req):
     mod = APPS.get(m.get("kind"))
     if action in getattr(mod, "ADMIN_ACTIONS", ()) and not req.get("admin"):
         raise web.HTTPForbidden(text="forbidden")
-    if action in getattr(mod, "TAP_ONLY", ()) and req.get("cid") != cid:
-        # approvals that reach the outside world (dial, buy, deploy, fix) need the card's own token: a tap
+    if needs_tap(m, action, b) and req.get("cid") != cid:
+        # approvals that reach the outside world (dial, buy, deploy, send, fix) need the card's own token: a tap
         raise web.HTTPForbidden(text="Only a tap in the card can do that.")
-    if mod is None and off_kind(m.get("kind")) is not None:
-        raise web.HTTPConflict(text="This card is switched off. Turn it on in the Cards card.")
-    _STATE.pop(cid, None)
     try:
+        if action in SETUP_ACTS:
+            app = str(b.get("app") or getattr(mod, "__cardhub_name__", ""))
+            if m.get("kind") != "cards" and getattr(mod, "__cardhub_name__", None) != app:
+                raise web.HTTPForbidden(text="forbidden")
+            return web.Response(text=setup_decide(app, b.get("nonce"), action == "setup_confirm"))
         if action == "settings":
             return web.json_response(settings_save(cid, m, b))
-        if mod and hasattr(mod, "act"):
-            res = await mod.act(cid, action, b)
-            if res is not None:
-                return web.Response(text=str(res))
-        return web.Response(text=await act_generic(cid, action, b))
+        return web.Response(text=await press(cid, action, b))
     except web.HTTPException:
         raise
     except Exception as e:
         log("act error", cid, action, repr(e))
         return web.Response(status=500, text="That didn't work. Check the cardhub log.")
-    finally:
-        _STATE.pop(cid, None)
 
 
 async def h_health(req):
     out = {"ok": True, "version": VERSION, "apps": sorted(APPS)}
     if is_admin(req):
-        out.update(failed=FAILED, plugin_connected=time.time() - PLUGIN_SEEN < 40, cards=len(_META), api=bool(API_KEY))
+        out.update(failed=FAILED, plugin_connected=plugin_connected(), plugin_caps=sorted(PLUGIN_CAPS), cards=len(_META),
+                   api=bool(API_KEY), push={k: PUSH[k] for k in ("ok", "target", "why")}, push_targets=push_targets())
     elif FAILED:
         out["failed"] = sorted(FAILED)
     return web.json_response(out)
@@ -1796,6 +2267,13 @@ def _prune_once():
             shutil.rmtree(d, ignore_errors=True); (OUT / f"{d.name}.html").unlink(missing_ok=True)
             gone.append(d.name)
         except Exception:
+            pass
+    live = {str(m.get("card")) for m in _META.values()}
+    for f in OUT.glob("*.*.html"):      # files of superseded postings: nobody scrolls back two weeks
+        try:
+            if str(f) not in live and f.stat().st_mtime < cut:
+                f.unlink()
+        except OSError:
             pass
     return gone
 
@@ -1833,6 +2311,7 @@ def build_app():
             await _stop_app(name)
         if _HTTP and not _HTTP.closed:
             await _HTTP.close()
+        await flush()
     app.on_cleanup.append(_close)
     return app
 
@@ -1840,18 +2319,18 @@ def build_app():
 async def start():
     """Bring the hub up. Returns the AppRunner (tests call this; main() then waits forever)."""
     global BOOT
-    await off_loop(load_store)
-    _load_settings(); _load_json(APPS_FILE, _TOGGLES); _load_json(SETUP_FILE, _SETUP)
+    await off_loop(load_store)       # cards, event logs, templates, settings, toggles, setup: all read off the loop
     load_apps()
     r = web.AppRunner(build_app(), access_log=None); await r.setup()
-    await web.TCPSite(r, CFG.get("bind") or "127.0.0.1", CFG["port"]).start()
-    spawn(prune()); spawn(scheduled_pushes()); spawn(fold_loop())
-    for name, mod in list(MODS.items()):
+    for name, mod in list(MODS.items()):       # before listening: the first request already finds every card
         if hasattr(mod, "startup"):
             try:
-                await mod.startup()
+                await run_startup(name, mod)
             except Exception as e:
                 log("startup error", name, repr(e))
+    await flush()
+    await web.TCPSite(r, CFG.get("bind") or "127.0.0.1", CFG["port"]).start()
+    spawn(prune()); spawn(scheduled_pushes()); spawn(fold_loop()); spawn(push_probe())
     BOOT = False
     spawn(reconcile_runs())
     log("cardhub", VERSION, "up on", CFG["port"], "as uid", os.getuid())
@@ -1860,7 +2339,15 @@ async def start():
 
 async def main():
     await start()
-    await asyncio.Event().wait()
+    stop = asyncio.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):      # systemd stop: leave only once every queued write is on disk
+        try:
+            asyncio.get_running_loop().add_signal_handler(sig, stop.set)
+        except (NotImplementedError, RuntimeError):
+            pass
+    await stop.wait()
+    await flush()
+    os._exit(0)      # and go at once, as a kill would: unwinding would "finish" live runs and calls as failed; a restart re-attaches them
 
 
 if __name__ == "__main__":

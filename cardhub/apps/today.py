@@ -5,7 +5,8 @@ Sections, each shown only if its source actually answers:
  2. Calendar (optional), from either of:
     - a calendar feed (ICS): the private "secret address in iCal format" every calendar service offers. It is a
       bearer link, so it is saved through a vault card (kind secret, origin ICS_ORIGIN), never typed in chat or
-      written to config. Read by ics.py: repeating events included.
+      written to config. Read by ics.py: repeating events included. Fetched through netguard.py: https only,
+      and no hop (redirects included) may land on a private, loopback or link-local address.
     - config "today.calendar_command" (config.json only): any command that prints a JSON list of today's events,
       either Google-Calendar-shaped ({summary, start:{dateTime|date}, end, location}) or simple ({title, time, where}).
     Read-only, cached 10 min.
@@ -25,6 +26,7 @@ from datetime import datetime
 from aiohttp import web, ClientTimeout
 import hub
 import ics
+import netguard
 
 KINDS = ["today"]
 TIER = "recommended"
@@ -34,6 +36,12 @@ CID = "today"
 ICON = "☀️"
 ICS_ORIGIN = "https://calendar-feed.invalid"     # vault entry that holds the calendar feed link (not a real site)
 ICS_MAX = 3 * 1024 * 1024
+FEED_WHY = {       # netguard refusals, worded without the link
+    "url": "the saved calendar link, or a page it redirects to, isn't a web address",
+    "scheme": "the calendar link redirects to something that isn't https://, so it wasn't followed",
+    "dns": "the calendar feed's site can't be found",
+    "private": "the calendar link points at (or redirects to) a private network address, so it isn't fetched",
+    "redirects": "the calendar feed redirects too many times"}
 SECTIONS = [["waiting", "Waiting on you"], ["calendar", "Calendar"], ["extras", "Sections from other cards"], ["weather", "Weather"]]
 SETTINGS = [
     {"id": "greeting_name", "label": "Name in the greeting", "type": "text", "default": "", "max_len": 30, "placeholder": "e.g. Sam", "group": "Today"},
@@ -154,15 +162,19 @@ async def _fetch_feed():
     url = str((sec or {}).get("password") or "").strip()
     if url.lower().startswith("webcal://"):
         url = "https://" + url[9:]
-    if not url.lower().startswith("https://") and not (url.lower().startswith("http://") and hub.conf("today").get("allow_http_feed") is True):
+    c = hub.conf("today")
+    schemes = ("https", "http") if c.get("allow_http_feed") is True else ("https",)
+    if not url.lower().startswith(tuple(x + "://" for x in schemes)):
         raise RuntimeError("the saved calendar link isn't an https:// (or webcal://) link. Save it again from a vault card.")
-    try:
-        async with hub.http().get(url, timeout=ClientTimeout(total=20), allow_redirects=True) as r:
+    try:        # redirects are followed by netguard, each hop held to the same schemes and the same address check
+        async with netguard.fetch(url, allow_private=netguard.override(hub.CFG, "today"), schemes=schemes, timeout=20) as r:
             if r.status >= 300:
                 raise RuntimeError(f"the calendar feed answered {r.status}. The link may have been reset: save the new one.")
-            raw = await r.content.read(ICS_MAX + 1)
+            raw = await netguard.read(r, ICS_MAX + 1)
     except RuntimeError:
         raise
+    except netguard.Refused as e:
+        raise RuntimeError(FEED_WHY[e.code])
     except Exception as e:      # aiohttp errors can quote the URL: keep only the kind of failure
         raise RuntimeError(f"couldn't reach the calendar feed ({type(e).__name__})")
     if len(raw) > ICS_MAX:

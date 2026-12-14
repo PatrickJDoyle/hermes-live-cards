@@ -61,5 +61,5 @@ function render(){if(!S)return;const run=S.running,n=S.behind||0;
   (n&&!S.dirty?'<button type=button class="g-btn tint" data-a=update>Update Hermes</button>':''):'')}
 G.onSettings(render);
 G.every(30000,render);
-G.live({interval:2000,onData(d,st){if(st){S=st;render()}},floor:()=>!!S&&(!!S.running||!!S.pending)});
+G.live({interval:2000,onData(d,st){if(st){S=st;render()}},floor:()=>!S?false:S.running?'work':!!S.pending});
 </script></body></html>

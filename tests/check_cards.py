@@ -93,7 +93,7 @@ for core in ("inbox", "vault", "call", "cards"):
     ok(core in apps, f"core card loaded: {core}")
 c, listing = call("/api/cards")
 CARDS = {x["name"]: x for x in listing.get("cards", [])} if c == 200 and isinstance(listing, dict) else {}
-ok(len(CARDS) >= 15, f"/api/cards lists every card ({len(CARDS)})")
+ok(len(CARDS) >= 14, f"/api/cards lists every card ({len(CARDS)})")
 for name, x in sorted(CARDS.items()):
     if x["tier"] != "extra":
         ok(x["enabled"] or x["tier"] == "recommended", f"{x['tier']} card on: {name}" + ("" if x["enabled"] else " (switched off by the user)"))
@@ -134,9 +134,13 @@ if CARDS.get("draft", {}).get("enabled"):
     if c == 200:
         cards["draft"] = (d["id"], d["card"])
 c, d = call("/x/calls/new", {"to": "+15550100", "name": "Install test", "brief": "Install test: this call is never placed."})
-ok(c == 200, f"open a call card -> {c} (nothing is dialled: Dial is a tap in the card)")
-if c == 200:
-    cards["calls"] = (d["id"], d["card"])
+if CARDS.get("calls", {}).get("ready"):
+    ok(c == 200, f"open a call card -> {c} (nothing is dialled: Dial is a tap in the card)")
+    if c == 200:
+        cards["calls"] = (d["id"], d["card"])
+else:       # Calls is hidden until it is set up: no card is made, and the store shows one quiet line
+    ok(c == 409 and "setup_needed" in str(d), f"Calls is not set up: no call card is made -> {c} (want 409 with what is missing)")
+    ok(CARDS.get("calls", {}).get("hidden") is True and "Twilio" in CARDS["calls"].get("line", ""), "the Cards card lists Calls as one quiet line, not as a card that needs setup")
 c, d = call("/api/new", {"title": "Install test job"})
 ok(c == 200, f"open job (api/new) -> {c}")
 if c == 200:
@@ -171,16 +175,16 @@ if "job" in cards:
     ok(c == 200 and d["values"]["density"] == "compact" and "takeover" not in d["values"], "settings save through the card's own action; unknown ids dropped")
 
 # ---- the card store: a switch works without a restart; takeover and core cards can't be switched; dialling needs a tap
-if "cards" in cards and "usage" in CARDS:
-    was = CARDS["usage"]["enabled"]
+if "cards" in cards and "update" in CARDS:
+    was = CARDS["update"]["enabled"]
     try:
-        c, t = call("/k/cards/act/toggle", {"app": "usage", "on": not was}, auth="card", cid="cards")
+        c, t = call("/k/cards/act/toggle", {"app": "update", "on": not was}, auth="card", cid="cards")
         c2, h2 = call("/health", auth=None)
-        ok(c == 200 and ("usage" in h2.get("apps", [])) == (not was), f"Cards switch: usage {'off' if was else 'on'} at once -> {c} {t}")
+        ok(c == 200 and ("update" in h2.get("apps", [])) == (not was), f"Cards switch: update {'off' if was else 'on'} at once -> {c} {t}")
     finally:
-        call("/k/cards/act/toggle", {"app": "usage", "on": was}, auth="card", cid="cards")
+        call("/k/cards/act/toggle", {"app": "update", "on": was}, auth="card", cid="cards")
     c2, h2 = call("/health", auth=None)
-    ok(("usage" in h2.get("apps", [])) == was, "Cards switch: and back again")
+    ok(("update" in h2.get("apps", [])) == was, "Cards switch: and back again")
     for app in ("takeover", "inbox"):
         c, _ = call("/k/cards/act/toggle", {"app": app, "on": True}, auth="card", cid="cards")
         ok(c == 403, f"Cards switch refuses {app} -> {c} (want 403)")
@@ -196,15 +200,20 @@ if "job" in cards:
     call(f"/api/emit/{jid}", {"type": "approval", "text": "Send the test email?", "payload": "draft text"})
     c, d = call("/k/inbox", auth="card", cid="inbox")
     items = (d.get("state") or {}).get("items", []) if isinstance(d, dict) else []
-    mine = [i for i in items if i.get("owner_cid") == jid]
+    mine = [i for i in items if i.get("id") == "generic:" + jid]
     ok(bool(mine), "inbox shows the job card's pending approval")
     c, d = call("/k/today", auth="card", cid="today")
     if "today" in cards:
         ok(any("Install test job" in w.get("label", "") for w in (d.get("state") or {}).get("waiting", [])), "Today 'Waiting on you' lists it")
     if mine:
-        act = next(x for x in mine[0]["actions"] if x["payload"].get("choice") not in ("deny", "reject"))
-        c, t = call(f"/k/{jid}/act/{act['action']}", act["payload"], auth=None, headers={"X-Card-Token": mine[0]["tok"]})
-        ok(c == 200, f"approve from the inbox with the owner card's token -> {c} {t}")
+        ok("tok" not in mine[0] and all("payload" not in a for a in mine[0]["actions"]), "the inbox item carries no token and no payload")
+        i_ok = next(n for n, a in enumerate(mine[0]["actions"]) if a.get("tap"))
+        c, t = call("/k/inbox/act/press", {"item": mine[0]["id"], "i": i_ok, "action": "approval"}, auth="card", cid="inbox")
+        ok(c == 403, f"the inbox cannot approve for you -> {c} (want 403)")
+        c, t = call(f"/k/{jid}/act/approval", {"choice": "approve"})
+        ok(c == 403, f"nor can the admin key -> {c} (want 403)")
+        c, t = call(f"/k/{jid}/act/approval", {"choice": "approve", "payload": "draft text"}, auth="card", cid=jid)
+        ok(c == 200, f"approve with a tap in the job card itself -> {c} {t}")
         c, w = call(f"/api/wait/{jid}?since=0&timeout=2")
         ok(any(e["kind"] == "approve" for e in w.get("events", [])), "the waiting agent sees the approve event")
     call(f"/api/emit/{jid}", {"type": "result", "summary": "done"})

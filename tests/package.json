@@ -1,0 +1,8 @@
+{
+  "name": "hermes-live-cards-tests",
+  "private": true,
+  "description": "Dev dependency for the browser tests only (tests/browser_test.js). Nothing here is installed on a Hermes box.",
+  "devDependencies": {
+    "playwright-core": "^1.66.0"
+  }
+}

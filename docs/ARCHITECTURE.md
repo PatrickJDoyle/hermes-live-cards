@@ -40,12 +40,18 @@
   (`X-Forwarded-For`, `Tailscale-User-Login`), which `tailscale serve` always adds, so it only works from the box.
 
 Every route except `GET /health` and `OPTIONS` goes through one default-deny gate; comparisons use
-`secrets.compare_digest`. The inbox presses other cards' buttons with *their* tokens, which it receives only for
-items that are waiting right now.
+`secrets.compare_digest`.
+
+**The inbox holds no other card's token.** Its state carries text and button labels only. A tap is sent to the hub
+as "press action N of item X" (`act press`); the hub looks the item up again in what is waiting right now and runs
+that one action with the payload the owner app declared. It refuses anything that reaches the outside world
+(`needs_tap`, below) whoever asks: for those the inbox shows **Open card**, which puts the owner card back in the
+chat, and the tap happens there. So a copy of the inbox card can dismiss, discard and decline, never approve.
 
 **What a stolen card file gives an attacker:** that card. A stolen job card can stop or steer that job and answer
-its approval. A stolen takeover card (only if you enabled takeover) can drive the browser until hand-back. No card
-can start a run, read files outside its own app, or change server config.
+its approval. A stolen takeover card (only if you enabled takeover) can drive the browser until hand-back. A stolen
+inbox card can press the harmless buttons listed above. No card can start a run, read files outside its own app, or
+change server config.
 
 **Cards are hardened pages.** All content is escaped (`G.esc` covers `& < > " '`), events are delegated through
 `data-*` attributes (no inline handlers anywhere, enforced by a test), and each card has a CSP meta tag:
@@ -54,27 +60,112 @@ own inline bridge into the page.
 
 **Files and process.** Card files, card state, settings and config are written 0600 from the first byte. The service
 runs as the owner of the Hermes home with `NoNewPrivileges`, `PrivateTmp`, `ProtectSystem=full` and friends. If your
-Hermes home belongs to root the service has to be root as well (it needs Hermes' files); the installer says so.
+Hermes home belongs to root the service has to be root as well (it needs Hermes' files); the installer says so. The
+installer never drops that sandbox by itself: if the hardened unit does not start it stops and says why
+(`--no-sandbox` is the opt-out you have to type).
 
 **Never in a card:** turning takeover on, keys, ports, extra app folders. The settings store only accepts ids the
 card's schema declares, and schema ids that look like security settings are dropped at load.
 
-**Approvals need a tap.** Actions an app lists in `TAP_ONLY` (dial a call, buy, roll back a deploy, run a server fix,
-update Hermes) are refused unless the request carries that card's own token. The admin key alone gets a 403, so the
-agent and the plugin, which hold the admin key, cannot approve what they asked for. The Needs-you inbox presses those
-buttons with the owning card's token, exactly as before.
+**Approvals need a tap.** `hub.needs_tap` decides, and `h_act` and the inbox proxy both obey it. An action needs the
+card's own token (the admin key alone gets a 403) when the app lists it in `TAP_ONLY`:
 
-**Secrets.** Cards that talk to an outside API read its token from the Hermes vault at the moment of use
-(`hub.get_secret(origin)`), looked up by site origin, so a token can only be sent to the site it was saved for. Tokens
-are saved through a vault card and never appear in a card file, a poll, `data/`, or the log. What guided setup stores
-in `data/setup.json` is plain values only (ids, phone numbers, repo names); ids that look like a key, a password or a
-command are refused, and anything the hub would execute (a calendar command, an update command, a service URL that a
-fixed-origin token is sent to) can only be set in `config.json` on the server.
+| Card | Tap-only actions |
+|---|---|
+| Calls | `dial`, `takeover`, `answer`, `tell` (everything that reaches the line or the person on it) |
+| Draft | `send` |
+| Job, run and Hermes approval cards | `approval` with any choice except deny / reject |
+| Deploys, Price watch, Hermes update | `approve`, `approve_buy`, `approve` |
+| Server health | `approve`, `fix`, `trust_host` (pin an SSH host key) |
+| Routines | `run`, `pause`, `resume` |
+| Takeover | every control, including Hand back |
+| Any card | `setup_confirm` (a sensitive setup value, below) |
+
+A test fails if one of these leaves the list or is offered to the agent.
+
+**What the tap rule is worth, plainly.** The agent's shell, the Hermes gateway and this service all run as the same
+OS user. The rule stops the agent *as an agent*: through its tools, the plugin and the admin API it cannot dial,
+send, buy, deploy, approve its own request, or confirm a setup change, and a prompt-injected agent that only has
+those tools is held. It does **not** hold an agent that runs arbitrary shell commands as that user and decides to
+attack the box it lives on: such a process can read `config.json` (the admin key and the card secret, from which
+every card token follows), read any card file, read the vault the way Hermes itself does, or simply call Twilio
+with the saved token. No file permission separates two processes of one user, and a card file has to be readable by
+the gateway that renders it. Making it cheap was looked at and is not: the service would need its own OS user, and
+then it could not read Hermes' vault, `state.db` or card previews. What is done instead: nothing secret is ever
+shown to the model or written into a card or a log, the keys live in one 0600 file, and Hermes' own approval gate
+for shell commands is the control that covers this path. If you run Hermes with shell approvals off (`yolo`), you
+are trusting the model with everything this user can do, cards included.
+
+**Sensitive setup needs a tap too.** Guided setup lets the agent save plain values (`card_setup set`). Values that
+decide where a call, a token or a deploy goes are marked `confirm` in the app's `SETUP` (and anything whose id names
+an address is treated the same): Calls `owner_number`, `agent_id`, `phone_number_id`, `hook_base`, `owner_name`;
+Deploys `coolify_url`. For these the agent's save only stages a proposal (`data/setup_pending.json`). The Cards card
+and that app's own cards show a **confirm face** with the old value next to the new one, and only `setup_confirm`
+with a card's own token applies it. Base URLs of fixed services (`elevenlabs_url`, `twilio_url`, `github_api`) are
+not settable at all outside `config.json`.
+
+**Secrets.** Cards that talk to an outside API read its token from the Hermes vault at the moment of use:
+`hub.get_secret(origin, kind="api")`.
+
+- *Bound to a kind.* Hermes' vault has three kinds (login, payment, address) and refuses any other, so an API token
+  is given a kind of its own by its address: it is stored under `https://<name>-<hash>.api-token.invalid`, derived
+  from the real origin. No page can ever have that origin, so Hermes' `browser_vault` tool and the takeover card's
+  "Fill from vault" (both fill only on an exact origin match) can never offer or type it. An API lookup never
+  returns a website login, and the other way round.
+- *Bound to the exact origin.* Scheme, host and port must match after normalising default ports (80, 443); userinfo
+  tricks (`https://good.example@evil.example`) are refused. Re-pointing a service URL therefore finds no token.
+- *Newest wins.* The vault lists oldest first; a rotated token saved again is the one used.
+- *Short lease during a call.* A live call polls its provider every two seconds. The resolved secret is kept in
+  memory for up to two minutes at a time and dropped when the call ends, instead of starting a new vault process
+  for every poll. It is never cached otherwise.
+
+Tokens never appear in a card file, a poll, `data/`, or the log. What guided setup stores in `data/setup.json` is
+plain values only; ids that look like a key, a password or a command are refused.
+
+**Email triage is read-only by construction.** `/v1/runs` has no per-run toolset or tool allowlist, and Hermes'
+approval gate does not cover mail, MCP or connector tools (it covers dangerous terminal commands, code execution,
+file write guards, computer use, and MCP only on servers marked untrusted). So the hub starts the triage run under
+a session id it chose (`lc-ro-<random>`), and the plugin's `pre_tool_call` hook, which Hermes calls for every tool
+including MCP and connector tools, refuses everything in such a session that is not on the read-only allowlist: an
+MCP or connector tool whose name has a read verb and no write verb, or a tool the owner listed by exact name in
+`config.json` `"email": {"read_tools": [...]}`. The terminal, code execution, file tools, the browser, delegation,
+memory, cron and every write-capable mail tool are refused. The run does not start unless the plugin is connected
+and reports the guard, and it is stopped at once if Hermes did not put it under that session. Limits: the allowlist
+judges a tool by its name, so a single "do anything" tool is refused rather than trusted, and a mailbox that is
+only reachable through the terminal cannot be triaged. Email text is treated as data: clamped, typed, shown as text.
+
+**The browser fence** covers every browser tool stock Hermes has (`browser_exec`, `browser_cdp`, `browser_vault`,
+`browser_dialog`, `drive_preview`), `computer_use`, anything else named `browser_*`, and MCP browser servers by
+name. A test reads the Hermes source and fails when a new browser tool is not classified. It cannot stop an agent
+that drives the browser from its shell; see the same-user paragraph above. The fence is advisory after 90 s without
+contact with the hub (it fails open rather than freezing the agent if the service dies).
+
+**Outbound fetches** made on the user's behalf (calendar feeds, shop pages) go through `netguard.py`: private,
+loopback, link-local and cloud-metadata addresses are refused, redirects are followed by hand and re-checked at
+every hop, and the connection is pinned to the address that was checked (no DNS-rebinding window).
+
+**SSH hosts are pinned.** Server health uses its own `known_hosts`; a host is contacted only after the user taps
+Trust on its fingerprint, and a changed key is shown, never accepted.
 
 **The one unauthenticated route besides `/health`: `POST /hook/<app>/…`.** It exists so an outside service can call
 back (the Calls card uses it for mid-call questions when the owner publishes that path). The hub applies no
 credential to it; the app must check a per-call HMAC token itself, and it is unreachable unless the owner publishes
-it. Nothing else is ever published beyond the tailnet.
+it. The token is only handed to the voice provider when `hook_base` is set, and the route answers 404 otherwise.
+Nothing else is ever published beyond the tailnet.
+
+## Why a separate service at all (and what would remove it)
+
+This project is a working proof for one missing piece in Hermes: an **authenticated bridge from a preview page to
+the plugin that posted it**. A `::preview` card is a sandboxed page with an opaque origin; it cannot call into
+Hermes, so today it needs an HTTP endpoint it can reach from the phone, which is the only reason for the `cardhub`
+service, `tailscale serve`, per-card HMAC tokens and the CORS and CSP plumbing. If Hermes core added (1) a host
+bridge for previews, for example `window.hermes.call(action, body)` and a `window.hermes.subscribe(fn)` event
+stream, delivered over the app's existing authenticated connection, (2) a plugin-side handler for those calls
+(`ctx.register_card_handler`) that receives the card's id, the session, and proof that the call came from a user
+gesture in that card, and (3) plugin-owned card state with a push channel to open copies, then everything here
+could run inside the plugin: no listening port, no Tailscale, no tokens in files, and "only a tap can do this" would
+be something Hermes guarantees rather than something a token approximates. The card apps, the approval stages and
+the shared runtime would carry over unchanged; only the transport would be replaced.
 
 ## Tiers, the card store, and "not set up yet"
 
@@ -96,11 +187,16 @@ it. Nothing else is ever published beyond the tailnet.
 - **Optional parts degrade per section.** An optional requirement names a section; the runtime replaces that
   `data-sec` block with a one-line hint and the rest of the card keeps working.
 - **A card whose app was switched off** says so and points at the Cards card.
+- **Hidden until set up.** A core app can declare `HIDE_UNTIL_READY` (Calls does). Until its requirements pass it
+  has no row, no "needs setup" badge and no count in the store: just one quiet line (`STORE_LINE`) with a **Set up**
+  button that opens its checklist. Its tool makes no card, so it never appears in the chat as a nag. The moment the
+  requirements pass it becomes an ordinary core row, with no switch to flip.
 
 ## Calls
 
-A call card has three faces: approval (number, the fixed opening line, an editable brief, Dial and Cancel), live
-(status, transcript, question, "tell the agent", Take over, Hang up) and summary. Dial is tap-only.
+A call card has three faces: approval (number, the fixed AI disclosure in a box of its own, the opening line Hermes
+suggested in a separate editable field, an editable brief, Dial and Cancel), live (status, transcript, question,
+"tell the agent", Take over, Hang up) and summary. Dial, Take over, answering and "tell the agent" are tap-only.
 
 Voice providers sit behind `voice.VoiceAdapter` (`start`, `follow`, `tell`, `answer`, `hangup`, `takeover`, `caps`).
 The first one, `twilio_elevenlabs`, asks ElevenLabs to place the call over the user's Twilio number, follows the
@@ -151,19 +247,55 @@ Cards are one-and-done: a few messages later nobody scrolls back to them. The go
 but the hub can know something the card cannot: that the chat has moved on.
 
 - **Server.** Every 15 s a background task reads Hermes' `state.db` read-only and incrementally (`id > last_id`, with
-  the cursor kept in `data/fold.json`; the first run starts near the end and never scans the table). An assistant
-  message containing `<out dir>/<card id>.html` is a posting of that card; every later user message in the same
-  session adds one to its count. The latest posting wins.
+  the cursor kept in `data/fold.json`; the first run starts near the end and never scans the table). A posting of a
+  card is found in two shapes: an assistant message whose text contains the card's file path, and a card the plugin
+  posted with `ctx.post_card`, which Hermes stores as a `role = user` row with `display_kind = 'plugin_card'` and the
+  path in `display_metadata` (`$.plugin_card.directive.attrs.file`). Every later message the user really typed in
+  the same session adds one to the count (rows with a `display_kind` are notes and cards, not the user).
+- **Per posting.** Each time a one-per-install card is opened for the chat it gets a new post id and a file of its
+  own (`<id>.<post>.html`); the id is baked into the file and sent with every poll. Only the newest posting is live:
+  a poll from an older one is answered `retired`, and the older file is rewritten to start folded, so a superseded
+  copy that the app re-mounts makes no request at all. Reopening Today no longer wakes every Today above it.
 - **Poll.** `GET /k/<id>` carries `retired` and `msgs_after`. A card is retired after "Fold away after" messages
   (Live group in the cog: 3 / 5 / 10 / never, default 5), or after 1 message once it is finished (done, sent, saved,
   cancelled, failed, expired and so on). A card that was only pushed, never posted in a tracked chat, has no count
-  (`msgs_after: null`) and only the governor applies.
+  (`msgs_after: null`) and only the governor applies. A copy's first poll is a *peek*: if it is retired the hub
+  answers from memory without running the card's app, and the copy folds before it renders. The first poll is also
+  delayed by a random 30 to 450 ms, so thirty cards mounting together do not hit the hub in the same instant. A
+  batched "which of these are retired" call is not possible from the cards themselves: each one is a sandboxed page
+  with an opaque origin and cannot see its siblings; the baked flag and the peek are what that leaves.
 - **Client.** A retired card folds to its header: grey dot, "tap to open", no timers, no requests, animations and
   frame loops paused. Tapping the header (or the cog) unfolds it and it polls again; it folds again at the governor's
   idle stop if it is still retired.
+- **Idle floors back off.** A card with something open keeps a slow look after the governor's stop. For work in
+  progress (a running job, a live call) it backs off to four times the floor. For something waiting on the user (an
+  un-dialled call, an unused vault form, a pending approval) it doubles every five minutes up to sixteen times, and
+  stops altogether once the chat has moved on by one message. A touch always wakes the card at once.
 
 ## Not blocking the event loop
 
-Card metadata and events are cached in memory (disk is the durable copy). The library scan, spreadsheet parsing and
-all SQLite reads run in worker threads; calendar, weather and the library index are stale-while-revalidate. A test
-fails if a blocking call appears inside a coroutine, and another proves a 1.5 s scan stalls the loop by under 250 ms.
+Card metadata, event logs, settings, toggles, setup values and templates are held in memory; disk is the durable
+copy. Reads happen once, off the loop, at startup. Every write made on the loop (`save_meta`, `emit`, `setup_save`,
+settings, a card file) is handed to one writer thread, so writes stay in order and no request waits on a slow disk;
+each HTTP response waits for that queue to drain, so "200" still means "it is on disk". The library scan,
+spreadsheet parsing and all SQLite reads run in worker threads; calendar, weather and the library index are
+stale-while-revalidate. Three tests guard this: a blocking call inside a coroutine fails one; a file write anywhere
+in the hub or an app that is not behind `hub._io` / `hub.off_loop` fails another (static, over the syntax tree); and
+a third runs the store with the loop thread forbidden from opening files for writing.
+
+## Running under `plugins.isolation: host`
+
+With `plugins.isolation: host` Hermes runs non-bundled plugins in a separate host process. `ctx.post_card` and
+`ctx.register_approval_transport` do not exist there (they raise `PluginHostUnsupported`). The plugin detects that
+mode (`HERMES_PLUGIN_HOST_PROCESS=1`), skips both, and tells the hub: cards the hub sends outside a turn then
+arrive as phone pushes, and the `live-cards` approval transport is not available (Hermes approvals stay in the chat
+that asked). Tools, the browser fence and the read-only guard work the same. Use `plugins.isolation: in_process`
+if you want posted cards and the approval transport.
+
+## Phone pushes
+
+`hermes send -t push` works when the official `hermes-mobile-app-connector` plugin is installed (the default on
+Hermes 0.23.6 and newer) and a phone is paired. The hub probes its targets at startup, and every ten minutes while
+none works (`hermes send --list <platform>`), tries them in order (`config.json` `"push_target"`: a name or a list, default
+`["push"]`), and never fails silently: when no target works every card that pushes shows "Push unavailable" with the
+reason, `/health` reports it to the admin, and the installer prints the same line.

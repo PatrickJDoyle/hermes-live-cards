@@ -102,7 +102,11 @@ async def _submit(req, cid):
         ident = str(f.get("identifier") or "").strip()[:200] if (kind == "login" or m.get("id_label")) else ""
         if m.get("id_label") and not ident:
             return web.json_response({"ok": False, "error": f"Enter the {m['id_label']}."})
-        payload = {"kind": kind, "origin": m["origin"], "label": m["label"], "identifier": ident, "password": f["password"]}
+        # an API token is filed under its own reserved address, never as a website login (hub.api_origin says why)
+        payload = {"kind": kind, "origin": hub.api_origin(m["origin"]) if kind == "secret" else m["origin"],
+                   "label": ("API token: " if kind == "secret" else "") + m["label"], "identifier": ident, "password": f["password"]}
+        if not payload["origin"]:
+            return web.json_response({"ok": False, "error": "That site address isn't valid."})
     else:
         payload = {"kind": "payment", "label": str(f.get("nick") or "Card")[:40], **{k: str(f.get(k, ""))[:40] for k in ("name", "num", "mm", "yy", "cvc", "pc")}}
     async with _LOCK:

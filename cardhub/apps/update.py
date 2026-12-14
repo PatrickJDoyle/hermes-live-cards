@@ -67,15 +67,22 @@ REQUIRES = [{
 
 
 def _load():
+    if _MEM.get("loaded"):        # memory is the working copy: the hub writes files off the event loop, so never read one back
+        return dict(_MEM["s"])
     try:
-        return json.load(open(SFILE))
+        s = json.load(open(SFILE))
     except Exception:
-        return {}
+        s = {}
+    _MEM.update(loaded=True, s=s if isinstance(s, dict) else {})
+    return dict(_MEM["s"])
+
+
+_MEM = {}
 
 
 def _save(**kw):
     s = {**_load(), **kw}
-    SFILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _MEM.update(loaded=True, s=dict(s))
     hub.write_private(SFILE, json.dumps(s, indent=1))
     return s
 

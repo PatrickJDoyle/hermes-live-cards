@@ -49,8 +49,10 @@ Rules that keep a card cheap and safe:
 ## Not set up yet
 - While a required `REQUIRES` item is missing, your `state()` is not called: the shared runtime shows the Set up face (a tick or cross and the `why` per item, plus "Set this up with Hermes"). Your entry point must still return the card.
 - An optional item with `"section": "news"` swaps the block marked `data-sec="news"` for a one-line hint. Use `G.missing("feed")` if the template needs to know.
-- Read connection details with `hub.conf("mykind")` at the moment of use (config.json `"mykind": {...}` overlaid by what guided setup saved), never cached at import. Read secrets with `await hub.get_secret(origin)` → `{"identifier", "password"}`; never store or log them.
+- Read connection details with `hub.conf("mykind")` at the moment of use (config.json `"mykind": {...}` overlaid by what guided setup saved), never cached at import. Read an API token with `await hub.get_secret(origin)` (kind "api": saved through a vault card with `kind: "secret"`, bound to exactly that origin, never a website login; the newest one wins) → `{"identifier", "password"}` or `None`, at the moment of use. Pass `ttl=<seconds>` only inside a long task that polls (a live call), and call `hub.forget_secrets()` when it ends. Never log it, store it or put it in state.
 - `SETUP` ids containing `key`, `token`, `secret`, `password` or `command` are refused: secrets go through a vault card, and anything the hub would execute stays in `config.json`.
+- Mark a `SETUP` field `"confirm": True` when its value decides where something goes or who is contacted (a phone number, an account or agent id, a service address). The agent can then only propose it; it is applied by the user's tap on a confirm face that shows the old value next to the new one. A field whose id names an address (`…_url`, `…_base`, `…_host`, `…_endpoint`, `…_webhook`) is treated that way whether you mark it or not.
+- Never write a file yourself from a coroutine or anything it calls. Use `hub.write_private(path, text)` (it returns at once on the event loop and the write happens, in order, on the hub's writer thread) and keep the working copy in memory: do not read a file back that you have just written. Blocking reads go through `await hub.off_loop(fn)`. A test fails on a direct file write in an app.
 - Add a section for your card to the setup guide your agent reads (`references/setup.md`): what it needs, how to get it, which values to save.
 
 ## Approvals inside an app
@@ -64,7 +66,7 @@ An action that reaches the outside world only *stages* it (`buy` → pending). T
  "actions": [{"label": "Cancel", "action": "cancel", "payload": {"id": 42}, "style": "ghost"},
              {"label": "Approve", "action": "approve", "payload": {"id": 42}, "style": "green"}]}
 ```
-The inbox POSTs the action to `/k/<owner_cid>/act/<action>` with your payload and that card's own token. Mark `low_risk` only for actions that don't send, buy, post, deploy, delete or touch the vault.
+The inbox card never gets your card's token or your payload: it only sees the labels. A tap there asks the hub to press that exact pending action, and the hub runs your `act()` with the payload you declared here. An action in your `TAP_ONLY` is never pressed from the inbox: the inbox shows **Open card** and the tap happens in your card. So list harmless choices (cancel, discard, skip) next to the tap-only one. Mark `low_risk` only for actions that don't send, buy, post, deploy, delete or touch the vault.
 
 `today_sections()` section:
 ```python

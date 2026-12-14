@@ -1,5 +1,5 @@
 name: live-cards
-version: 1.1.0
+version: 1.1.1
 description: "Live, tappable cards in Hermes chats: job progress with Stop/steer, approvals, editable drafts, vault entry, phone calls you approve and watch, routines, a needs-you inbox and browser takeover. Talks to the local cardhub service."
 author: "hermes-live-cards"
 provides_tools:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Deploys card, against stubbed Coolify and GitHub APIs (tests/harness.py StubSite). Nothing real is called."""
-import sys, time, unittest
+import json, sys, time, unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -84,10 +84,34 @@ class TestDeploys(unittest.TestCase):
         self.assertEqual(self.hub.admin("/api/setup/deploys", {"values": {"github_token": "x"}})[0], 400)
         self.assertEqual(self.hub.admin("/api/setup/deploys", {"values": {"github_repos": ["not a repo"]}})[0], 400)
         # a provider with no token saved for it is still not ready
+        # where the deploy token is SENT is a sensitive value: the agent (admin key) can only propose it
         st, r = self.hub.admin("/api/setup/deploys", {"values": {"coolify_url": "https://coolify.example.com"}})
-        self.assertEqual(st, 200); self.assertFalse(r["ready"]); self.assertIn("no token", r["requires"][0]["detail"])
-        self.hub.admin("/api/setup/deploys", {"values": {"coolify_url": ""}})
-        st, r = self.hub.admin("/api/setup/deploys", {"values": {"github_repos": ["acme/web"], "coolify_url": self.f.cool.url}, "verify": True})
+        self.assertEqual((st, r["needs_confirm"]), (200, ["coolify_url"]))
+        self.assertIn("no provider configured", r["requires"][0]["detail"], "nothing changed: the address is only staged")
+        self.assertNotIn("coolify_url", json.loads((self.hub.state / "data" / "setup.json").read_text()).get("deploys", {}))
+        cf = self.hub.poll("deploys")["confirm"]
+        self.assertEqual([(i["id"], i["old"], i["new"]) for i in cf["items"]], [("coolify_url", "", "https://coolify.example.com")], "old value next to new")
+        for who in (self.hub.admin, self.hub.anon):
+            self.assertEqual(who("/k/deploys/act/setup_confirm", {"app": "deploys", "nonce": cf["nonce"]})[0], 403, "never the agent")
+        self.assertEqual(self.hub.card("inbox", "/k/deploys/act/setup_confirm", {"app": "deploys", "nonce": cf["nonce"]})[0], 403, "nor another card")
+        it = next(i for i in self.hub.poll("inbox")["state"]["items"] if i["id"].startswith("setup:deploys:"))
+        self.assertIn("https://coolify.example.com", it["why"]); self.assertTrue(it["actions"][0]["tap"])
+        self.assertEqual(self.hub.act("inbox", "press", {"item": it["id"], "i": 0, "action": "setup_confirm"})[0], 409, "nor the inbox")
+        self.assertEqual(self.hub.act("deploys", "setup_confirm", {"app": "deploys", "nonce": "0" * 16})[0], 409, "a stale or guessed nonce confirms nothing")
+        self.assertEqual(self.hub.act("deploys", "setup_confirm", {"app": "deploys", "nonce": cf["nonce"]}), (200, "saved"))     # the user's tap
+        st, r = self.hub.admin("/api/setup/deploys", {})
+        self.assertFalse(r["ready"]); self.assertIn("no token", r["requires"][0]["detail"])
+        # re-pointing it at another site: staged again, and the user can refuse
+        self.hub.admin("/api/setup/deploys", {"values": {"coolify_url": "https://evil.example"}})
+        cf = self.hub.poll("deploys")["confirm"]
+        self.assertEqual([(i["old"], i["new"]) for i in cf["items"]], [("https://coolify.example.com", "https://evil.example")])
+        self.assertEqual(self.hub.act("deploys", "setup_reject", {"app": "deploys", "nonce": cf["nonce"]}), (200, "dropped"))
+        self.assertEqual(json.loads((self.hub.state / "data" / "setup.json").read_text())["deploys"]["coolify_url"], "https://coolify.example.com")
+        self.assertNotIn("confirm", self.hub.poll("deploys"))
+        st, r = self.hub.admin("/api/setup/deploys", {"values": {"github_repos": ["acme/web"], "coolify_url": self.f.cool.url}})
+        self.assertEqual((r["saved"], r["needs_confirm"]), (["coolify_url", "github_repos"], ["coolify_url"]), "plain values save at once; the address waits")
+        self.assertEqual(self.hub.act("deploys", "setup_confirm", {"app": "deploys", "nonce": r["confirm"]["nonce"]}), (200, "saved"))
+        st, r = self.hub.admin("/api/setup/deploys", {"verify": True})
         self.assertTrue(r["ready"], r); self.assertTrue(r["requires"][0]["verified"], r)
         s = wait_for(lambda: self.state() if self.state().get("targets") else None)
         self.assertNotIn("setup", self.hub.poll("deploys"))
@@ -110,7 +134,7 @@ class TestDeploys(unittest.TestCase):
         p = self.state()["pending"]
         self.assertIn("bbbbbbb", p["title"]); self.assertIn("/repos/acme/web/actions/runs/102/rerun", p["command"])
         self.assertEqual(self.posts(), [], "staging an approval calls nothing")
-        item = next(i for i in self.hub.poll("inbox")["state"]["items"] if i["owner_cid"] == "deploys")
+        item = next(i for i in self.hub.poll("inbox")["state"]["items"] if i["id"].startswith("deploys:"))
         self.assertEqual([a["action"] for a in item["actions"]], ["cancel", "approve"]); self.assertFalse(item["low_risk"])
         self.assertTrue(wait_for(lambda: any("Roll acme/web" in c for c in self.hub.hermes_calls())), "an approval reaches the phone")
         self.assertEqual(self.hub.admin("/k/deploys/act/approve", {"id": p["id"]})[0], 403, "the admin key alone can't approve: only a tap")
@@ -126,14 +150,18 @@ class TestDeploys(unittest.TestCase):
         self.assertEqual(self.hub.act("deploys", "approve", {"id": self.state()["pending"]["id"]}), (200, "done"))
         self.assertEqual(self.posts(), [("POST", "/repos/acme/web/actions/runs/102/rerun")])
         self.assertTrue(self.state()["last"]["ok"]); self.assertIsNone(self.state()["pending"])
-        self.assertFalse(any(i["owner_cid"] == "deploys" for i in self.hub.poll("inbox")["state"]["items"]))
-        # Coolify: an honest redeploy, approved through the inbox with the owner card's token
+        self.assertFalse(any(i["id"].startswith("deploys:") for i in self.hub.poll("inbox")["state"]["items"]))
+        # Coolify: an honest redeploy. The inbox shows it but cannot approve it: that tap belongs to the Deploys card
         ckey = next(t["key"] for t in self.state()["targets"] if t["provider"] == "coolify")
         self.hub.act("deploys", "rollback", {"key": ckey})
         self.assertIn("no rollback", self.state()["pending"]["detail"])
-        item = next(i for i in self.hub.poll("inbox")["state"]["items"] if i["owner_cid"] == "deploys")
-        a = item["actions"][1]
-        self.assertEqual(self.hub.card("deploys", f"/k/deploys/act/{a['action']}", a["payload"], tok=item["tok"])[0], 200)
+        item = next(i for i in self.hub.poll("inbox")["state"]["items"] if i["id"].startswith("deploys:"))
+        self.assertEqual([(a["action"], a["tap"]) for a in item["actions"]], [("cancel", False), ("approve", True)])
+        self.assertNotIn("tok", item); self.assertNotIn("payload", item["actions"][1])
+        n = len(self.posts())
+        self.assertEqual(self.hub.act("inbox", "press", {"item": item["id"], "i": 1, "action": "approve"})[0], 403)
+        self.assertEqual(len(self.posts()), n, "nothing was deployed from the inbox")
+        self.assertEqual(self.hub.act("deploys", "approve", {"id": self.state()["pending"]["id"]})[0], 200)
         self.assertEqual(self.posts()[-1], ("POST", "/api/v1/deploy"))
         self.assertEqual(self.hub.act("deploys", "rollback", {"key": "github:nope:1"})[0], 409)
 

@@ -93,5 +93,5 @@ G.every(1000,()=>{if(D&&['running','stopping'].includes(D.phase))render()});
 G.live({interval:1500,
  onData(d){(d.events||[]).forEach(addEv);d._at=Date.now();D=d;render()},
  done:d=>END.includes(d.phase),
- floor:d=>['running','stopping','approval'].includes(d.phase)});
+ floor:d=>['running','stopping'].includes(d.phase)?'work':d.phase==='approval'||!!d.approval||!!d.question});
 </script></body></html>

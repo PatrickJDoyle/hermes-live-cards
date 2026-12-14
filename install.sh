@@ -3,6 +3,7 @@
 #
 #   ./install.sh                      # typical
 #   ./install.sh --enable-takeover    # also turn on browser takeover (see the risk note below)
+#   ./install.sh --check              # look only: what Hermes, which Python, is phone push there; changes nothing
 #   ./install.sh --help
 #
 # What it does: checks Python 3.9+ and aiohttp, finds Hermes and HERMES_HOME, copies cardhub/ to
@@ -16,6 +17,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
 DIR=""; PORT=""; TS_PORT=""; SERVICE=""; NAME="hermes-cardhub"; HERMES_BIN="${HERMES_BIN:-}"; RUN_AS=""
 TAKEOVER=""; NO_TS=0; ROTATE=0; SKILL_DIR=""; NO_SKILL=0; NO_PLUGIN=0; PYTHON="${PYTHON:-python3}"
+NO_SANDBOX=0; CHECK=0
 
 say()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[33m!!\033[0m  %s\n' "$*" >&2; }
@@ -32,6 +34,11 @@ Usage: install.sh [options]
   --run-as USER        with --service system: the user the service runs as
                        (default: whoever owns the Hermes home; never root unless that is root)
   --name NAME          systemd unit name (default: hermes-cardhub)
+  --no-sandbox         with --service system: install the service WITHOUT systemd's sandbox (PrivateTmp,
+                       ProtectSystem, ...). Only for machines where the hardened service can't start (some
+                       containers and VPS types). Never chosen for you: without this flag a hardened service
+                       that fails to start stops the install with the reason, and nothing is downgraded.
+  --check              look only: print the Hermes, Python, agent dir and phone-push findings, change nothing
   --enable-takeover    opt in to browser takeover (off by default)
   --disable-takeover   turn takeover back off
   --rotate-keys        generate a new admin key and card secret (every card already in a chat stops working)
@@ -52,6 +59,8 @@ while [ $# -gt 0 ]; do
     --service) SERVICE="$2"; shift ;;
     --run-as) RUN_AS="$2"; shift ;;
     --name) NAME="$2"; shift ;;
+    --no-sandbox) NO_SANDBOX=1 ;;
+    --check) CHECK=1 ;;
     --enable-takeover) TAKEOVER=on ;;
     --disable-takeover) TAKEOVER=off ;;
     --rotate-keys|--rotate-key) ROTATE=1 ;;
@@ -116,14 +125,92 @@ as_user() {   # run a command as the service user (for files it must own)
   else su -s /bin/sh "$RUN_AS" -c "$(printf '%q ' "$@")"; fi
 }
 
-# The agent's own Python (for the vault card) = the hermes script's interpreter, if it is a Python script.
+# The agent's own Python (for the vault card) and the folder that holds Hermes' `agent` package.
+# `hermes` is a Python console script on some installs and a `#!/bin/sh` wrapper that execs the real launcher (or
+# Python itself) on others, so follow symlinks and `exec` lines until a Python interpreter turns up. Nothing is run.
 HERMES_PY=""; AGENT_DIR=""
-shebang="$(head -c 200 "$(readlink -f "$HERMES_BIN")" 2>/dev/null | head -n1 || true)"
-case "$shebang" in '#!'*python*) HERMES_PY="$(echo "${shebang#\#!}" | awk '{print $1}')" ;; esac
-if [ -n "$HERMES_PY" ] && [ -x "$HERMES_PY" ]; then
+{ read -r HERMES_PY || true; read -r AGENT_DIR || true; } < <("$PYTHON" - "$HERMES_BIN" <<'PYEOF'
+import os, re, shlex, shutil, sys
+
+IS_PY = re.compile(r"^(python|pypy)[\d.]*$")
+
+
+def locate(tok, here):
+    tok = os.path.expandvars(os.path.expanduser(tok))
+    if "/" not in tok:
+        return shutil.which(tok) or ""
+    return tok if os.path.isabs(tok) else os.path.join(here, tok)
+
+
+def command_of(words, here):
+    """The program in `[env] [VAR=x] [-opts] prog args...`, as a path ('' when there is none)."""
+    words = list(words)
+    while words:
+        w = words.pop(0)
+        if os.path.basename(w) == "env" or w.startswith("-") or re.match(r"^[A-Za-z_]\w*=", w):
+            continue
+        return locate(w, here)
+    return ""
+
+
+py, path, chain = "", sys.argv[1], []
+for _ in range(8):
+    path = os.path.realpath(path)
+    if path in chain:
+        break
+    chain.append(path)
+    here = os.path.dirname(path)
+    try:
+        with open(path, "rb") as f:
+            lines = f.read(65536).decode("utf-8", "replace").splitlines()
+    except OSError:
+        break
+    if not lines or not lines[0].startswith("#!"):
+        break                                   # a compiled launcher: nothing to read
+    prog = command_of(lines[0][2:].split(), here)
+    if IS_PY.match(os.path.basename(prog)):
+        py = prog                               # a Python console script
+        break
+    nxt = ""
+    for line in lines[1:]:                      # a shell wrapper: where does it `exec` to?
+        m = re.match(r"\s*exec\s+(.+)", line)
+        if not m:
+            continue
+        rest = m.group(1).replace('$(dirname "$0")', here).replace("$(dirname $0)", here).replace("${0%/*}", here)
+        try:
+            words = shlex.split(rest, comments=True)
+        except ValueError:                      # a quote left open: `exec python -c '...` over many lines
+            words = rest.split()
+        nxt = command_of([w.strip("\"'") for w in words], here)
+        break
+    if not nxt:
+        break
+    if IS_PY.match(os.path.basename(nxt)):
+        py = nxt                                # the wrapper execs Python directly
+        break
+    path = nxt
+
+agent = ""
+for start in chain:                             # the agent package sits above the launcher (…/hermes-agent/venv/bin/hermes)
+    d = os.path.dirname(start)
+    for _ in range(6):
+        if os.path.isfile(os.path.join(d, "agent", "vault_store.py")):
+            agent = d
+            break
+        d = os.path.dirname(d)
+    if agent:
+        break
+print(py)
+print(agent)
+PYEOF
+) || true
+if [ -n "$HERMES_PY" ] && [ ! -x "$HERMES_PY" ]; then HERMES_PY=""; fi
+if [ -n "$HERMES_PY" ] && [ -z "$AGENT_DIR" ]; then   # installed as a package: ask that Python where it is
   AGENT_DIR="$("$HERMES_PY" -c 'import agent.vault_store as v, os; print(os.path.dirname(os.path.dirname(os.path.abspath(v.__file__))))' 2>/dev/null || true)"
 fi
-[ -n "$AGENT_DIR" ] && say "Hermes vault module found (vault card can save)" \
+if [ -n "$HERMES_PY" ]; then say "Hermes runs on $HERMES_PY"
+else warn "Couldn't work out which Python Hermes runs on from $HERMES_BIN (not a Python script, and no 'exec' line to follow)."; fi
+[ -n "$HERMES_PY" ] && [ -n "$AGENT_DIR" ] && say "Hermes vault module found in $AGENT_DIR (vault card can save)" \
   || warn "No Hermes vault module found: the vault card will open but can't save. Everything else works."
 
 # API server (background-run job cards, routines over HTTP). Optional.
@@ -133,6 +220,86 @@ if [ -f "$HERMES_HOME/.env" ]; then
   p="$(sed -n 's/^API_SERVER_PORT=//p' "$HERMES_HOME/.env" | tail -n1 | tr -d '"'"'" || true)"; [ -n "$p" ] && API_PORT="$p"
 fi
 [ -n "$API_KEY" ] || warn "No API_SERVER_KEY in $HERMES_HOME/.env: background-run job cards stay off, and Routines uses the hermes CLI, until you enable Hermes' API server."
+
+# Phone push. `hermes send -t push` only exists when the official hermes-mobile-app-connector plugin (installed by
+# default from Hermes 0.23.6) is in this Hermes home and enabled; it registers the send-only `push` platform.
+# Read from disk only: the plugin folder, and plugins.enabled / plugins.disabled in config.yaml.
+PUSH_OK=0; PUSH_LINE=""
+PUSH_STATE=""; PUSH_WHAT=""
+IFS=$'\t' read -r PUSH_STATE PUSH_WHAT < <("$PYTHON" - "$HERMES_HOME" "$DIR/config.json" <<'PYEOF'
+import json, os, re, sys
+home, cfg_path = sys.argv[1], sys.argv[2]
+
+
+def name_lists(path):
+    """plugins.enabled / plugins.disabled from config.yaml -> (enabled, disabled), or None if unreadable."""
+    try:
+        text = open(path, encoding="utf-8").read()
+    except OSError:
+        return None
+    try:
+        import yaml
+        plugins = (yaml.safe_load(text) or {}).get("plugins") or {}
+        return tuple(set(map(str, plugins.get(k) or [])) for k in ("enabled", "disabled"))
+    except Exception:
+        pass
+    found, inside, key = {"enabled": set(), "disabled": set()}, False, None    # no PyYAML: read just those two lists
+    for raw in text.splitlines():
+        line = raw.split(" #")[0].rstrip()
+        if not line.strip():
+            continue
+        if not line[0].isspace():
+            inside, key = line.strip() == "plugins:", None
+            continue
+        if not inside:
+            continue
+        m = re.match(r"\s+(\w+):\s*(.*)$", line)
+        if m:
+            key = m.group(1) if m.group(1) in found else None
+            if key and m.group(2).startswith("["):
+                found[key].update(x.strip().strip("\"'") for x in m.group(2).strip("[]").split(",") if x.strip())
+            continue
+        m = re.match(r"\s*-\s+(.+)$", line)
+        if m and key:
+            found[key].add(m.group(1).strip().strip("\"'"))
+    return found["enabled"], found["disabled"]
+
+
+try:
+    custom = json.load(open(cfg_path)).get("push_target")
+except Exception:
+    custom = None
+if custom and custom not in ("push", ["push"]):
+    print("custom\t" + (custom if isinstance(custom, str) else ", ".join(map(str, custom))))
+    sys.exit(0)
+for name in ("hermes-mobile-app-connector", "hermes-mobile-push"):
+    manifest = os.path.join(home, "plugins", name, "plugin.yaml")
+    if not os.path.isfile(manifest):
+        continue
+    m = re.search(r"^version:\s*[\"']?([^\"'\s#]+)", open(manifest, encoding="utf-8", errors="replace").read(), re.M)
+    what = name + (" " + m.group(1) if m else "")
+    lists = name_lists(os.path.join(home, "config.yaml"))
+    if lists is None:
+        print("unknown\t" + what)
+    elif name in lists[1]:
+        print("disabled\t" + name)
+    elif name in lists[0]:
+        print("ok\t" + what)
+    else:
+        print("notenabled\t" + name)
+    sys.exit(0)
+print("missing\thermes-mobile-app-connector")
+PYEOF
+) || true
+case "${PUSH_STATE:-}" in
+  ok) PUSH_OK=1; PUSH_LINE="push: available via push ($PUSH_WHAT is installed and enabled; pair your phone in the Hermes app's settings if you haven't)" ;;
+  custom) PUSH_LINE="push: using push_target from $DIR/config.json: $PUSH_WHAT (yours, kept as is; not checked)" ;;
+  unknown) PUSH_LINE="push unavailable: $PUSH_WHAT is installed, but $HERMES_HOME/config.yaml couldn't be read to see whether it is enabled. Check with: hermes plugins list" ;;
+  disabled) PUSH_LINE="push unavailable: the $PUSH_WHAT plugin is installed but disabled. Turn it on with: hermes plugins enable $PUSH_WHAT   (then restart Hermes and re-run ./install.sh)" ;;
+  notenabled) PUSH_LINE="push unavailable: the $PUSH_WHAT plugin is installed but not enabled. Turn it on with: hermes plugins enable $PUSH_WHAT   (then restart Hermes and re-run ./install.sh)" ;;
+  *) PUSH_LINE="push unavailable: the official hermes-mobile-app-connector plugin isn't in $HERMES_HOME/plugins (Hermes 0.23.6+ installs it by default). Cards still work; your phone just isn't notified. Get it with: hermes update   (then re-run ./install.sh)" ;;
+esac
+if [ "$PUSH_OK" = 1 ] || [ "${PUSH_STATE:-}" = custom ]; then say "$PUSH_LINE"; else warn "$PUSH_LINE"; fi
 
 # ---------------------------------------------------------------- 3. Tailscale
 DNS=""
@@ -145,6 +312,20 @@ else
   read -r TS_STATE DNS < <(printf '%s' "$ts_json" | "$PYTHON" -c 'import json,sys;d=json.load(sys.stdin);print(d.get("BackendState",""),(d.get("Self") or {}).get("DNSName","").rstrip("."))') || true
   [ "$TS_STATE" = Running ] || die "Tailscale isn't connected (state: ${TS_STATE:-unknown}). Run 'tailscale up' and re-run."
   [ -n "$DNS" ] || die "This machine has no MagicDNS name. Enable MagicDNS + HTTPS in the Tailscale admin console."
+fi
+
+if [ "$CHECK" = 1 ]; then
+  cat <<CHECKED
+
+Check only: nothing was installed or changed.
+  hermes        : $HERMES_BIN
+  hermes python : ${HERMES_PY:-not found}
+  agent dir     : ${AGENT_DIR:-not found}
+  hermes home   : $HERMES_HOME (owner $OWNER)
+  service       : $SERVICE, would run as $RUN_AS
+  $PUSH_LINE
+CHECKED
+  exit 0
 fi
 
 # ---------------------------------------------------------------- 3b. aiohttp (only after every preflight check passed)
@@ -214,7 +395,7 @@ cp "$REPO/uninstall.sh" "$DIR/uninstall.sh"; chmod +x "$DIR/uninstall.sh"
 say "Writing $DIR/config.json"
 umask 077
 CFG_OUT="$(I_ROTATE="$ROTATE" I_BASE="$BASE" I_PORT="$PORT" I_HH="$HERMES_HOME" I_BIN="$HERMES_BIN" I_PY="$HERMES_PY" \
-  I_AGENT="$AGENT_DIR" I_API="http://127.0.0.1:$API_PORT" I_KEY="$API_KEY" I_TAKEOVER="$TAKEOVER" \
+  I_AGENT="$AGENT_DIR" I_API="http://127.0.0.1:$API_PORT" I_KEY="$API_KEY" I_TAKEOVER="$TAKEOVER" I_PUSH="$PUSH_OK" \
   "$PYTHON" - "$DIR/config.json" "$REPO/cardhub/config.example.json" <<'PYEOF'
 import json, os, secrets, sys
 E = os.environ
@@ -230,6 +411,8 @@ cfg.update({"base": E["I_BASE"], "port": int(E["I_PORT"]), "bind": "127.0.0.1", 
             "hermes_bin": E["I_BIN"], "hermes_python": E["I_PY"], "hermes_agent_dir": E["I_AGENT"], "api_url": E["I_API"]})
 if E["I_KEY"] and not cfg.get("api_key"):
     cfg["api_key"] = E["I_KEY"]
+if E["I_PUSH"] == "1" and not cfg.get("push_target"):
+    cfg["push_target"] = ["push"]                     # `hermes send -t` targets, tried in order; yours is never replaced
 apps = cfg.setdefault("apps", {})
 if E["I_TAKEOVER"] == "on":
     apps["takeover"] = True
@@ -301,23 +484,20 @@ SANDBOX=""
 case "$SERVICE" in
   system)
     command -v systemctl >/dev/null || die "systemd not found. Re-run with --service none and start '$PYTHON $DIR/hub.py' yourself."
-    UNIT="/etc/systemd/system/$NAME.service"
+    UNIT="${CARDHUB_UNIT_DIR:-/etc/systemd/system}/$NAME.service"
     systemctl stop "$NAME" >/dev/null 2>&1 || true
-    printf '%s\n%s\n%s\n\n[Install]\nWantedBy=multi-user.target\n' "$UNIT_BODY" "$SYS_USER" "$SYS_SANDBOX" > "$UNIT"
+    if [ "$NO_SANDBOX" = 1 ]; then
+      warn "--no-sandbox: installing the service WITHOUT systemd's sandbox, as you asked (still runs as '$RUN_AS' with NoNewPrivileges)."
+      printf '%s\n%s\n\n[Install]\nWantedBy=multi-user.target\n' "$UNIT_BODY" "$SYS_USER" > "$UNIT"
+      SANDBOX="OFF (--no-sandbox)"
+    else
+      printf '%s\n%s\n%s\n\n[Install]\nWantedBy=multi-user.target\n' "$UNIT_BODY" "$SYS_USER" "$SYS_SANDBOX" > "$UNIT"
+      SANDBOX="on"
+    fi
     systemctl daemon-reload
     systemctl enable "$NAME" >/dev/null 2>&1
-    systemctl restart "$NAME" || true
-    SANDBOX="on"
-    if ! wait_up 6; then
-      # Some machines (unprivileged containers, a few VPS types) can't give systemd the namespaces its sandbox needs,
-      # and the unit then fails before Python even starts. Keep the user switch and NoNewPrivileges, drop the rest.
-      warn "systemd sandboxing isn't available on this machine; starting the service without it (still as '$RUN_AS', NoNewPrivileges)."
-      printf '%s\n%s\n\n[Install]\nWantedBy=multi-user.target\n' "$UNIT_BODY" "$SYS_USER" > "$UNIT"
-      systemctl daemon-reload
-      systemctl reset-failed "$NAME" >/dev/null 2>&1 || true
-      systemctl restart "$NAME" || true
-      SANDBOX="off (not supported here)"
-    fi
+    systemctl reset-failed "$NAME" >/dev/null 2>&1 || true
+    systemctl restart "$NAME" || true    # a failed start is reported below, with the reason; never retried unhardened
     ;;
   user)
     command -v systemctl >/dev/null || die "systemd not found. Re-run with --service none and start '$PYTHON $DIR/hub.py' yourself."
@@ -335,9 +515,30 @@ esac
 
 if [ "$SERVICE" != none ]; then
   say "Waiting for the service"
-  if ! wait_up 15; then
-    [ "$SERVICE" = system ] && journalctl -u "$NAME" -n 30 --no-pager >&2 || journalctl --user -u "$NAME" -n 30 --no-pager >&2 || true
-    die "the service didn't come up on 127.0.0.1:$PORT (log above)."
+  if ! wait_up "${CARDHUB_WAIT:-15}"; then
+    if [ "$SERVICE" = system ]; then
+      LOG="$(journalctl -u "$NAME" -n 30 --no-pager 2>&1 || true)"
+      WHY="$(systemctl show "$NAME" -p Result -p ExecMainCode -p ExecMainStatus 2>/dev/null | tr '\n' ' ' || true)"
+    else
+      LOG="$(journalctl --user -u "$NAME" -n 30 --no-pager 2>&1 || true)"; WHY=""
+    fi
+    printf '%s\n' "$LOG" >&2
+    if [ "$SANDBOX" = on ]; then
+      # Never fall back to an unhardened unit by ourselves: stop here, say why, and let the owner decide.
+      systemctl disable --now "$NAME" >/dev/null 2>&1 || true
+      STEP="$(printf '%s\n' "$LOG" | grep -oE "$NAME\.service: Failed (at step|to) .*" | tail -n1 | sed "s/^$NAME\.service: //" || true)"
+      CODE="$(printf '%s\n' "$LOG" | grep -oE 'status=[0-9]+/[A-Z_]+' | tail -n1 || true)"
+      warn "The hardened service did not start. systemd says: ${STEP:-nothing specific; read the log above}${CODE:+ ($CODE)}"
+      case "$STEP $CODE" in *NAMESPACE*|*CAP_SYS_ADMIN*|*"mount namespac"*)
+        warn "That is the sandbox itself (PrivateTmp, ProtectSystem, ProtectKernel*, ProtectControlGroups): this machine won't"
+        warn "let systemd build the namespaces those need (unprivileged container, some VPS types)." ;;
+      esac
+      die "the service didn't come up on 127.0.0.1:$PORT with systemd's sandbox on (log above). Nothing was downgraded and the
+     service is stopped and disabled. If the log shows the sandbox is what failed and you accept running without it, re-run:
+       ./install.sh --no-sandbox   (plus the options you used this time)
+     (the service then still runs as '$RUN_AS' with NoNewPrivileges, but without PrivateTmp/ProtectSystem/...)."
+    fi
+    die "the service didn't come up on 127.0.0.1:$PORT (log above${WHY:+; $WHY})."
   fi
   say "Service $NAME is up${SANDBOX:+ (systemd sandbox: $SANDBOX)}: $("$PYTHON" -c 'import sys,urllib.request;print(urllib.request.urlopen("http://127.0.0.1:%s/health"%sys.argv[1]).read().decode())' "$PORT")"
 fi
@@ -355,6 +556,9 @@ try:
 except Exception as e:
     print("  (couldn't ask the service which cards are ready: %s)" % type(e).__name__); sys.exit(0)
 for c in cards:
+    if c.get("hidden"):      # e.g. Calls before it is set up: one quiet line, never a "needs setup" entry
+        print("  %-12s %-17s %s" % (c["tier"], c["title"][:17], "hidden until set up (%s)" % (c.get("line") or "Set up in the Cards card")))
+        continue
     missing = [r for r in c["requires"] if not r["ok"] and not r["optional"]]
     optional = [r for r in c["requires"] if not r["ok"] and r["optional"]]
     state = "ready" if not missing else "needs setup"
@@ -383,19 +587,45 @@ fi
 
 # ---------------------------------------------------------------- 9. Hermes plugin + skill
 own() { [ "$(id -u)" = 0 ] && chown -R "$RUN_AS:$RUN_GROUP" "$1" || true; }
-PLUGIN_STATE="not installed"
+PLUGIN_STATE="not installed"; CARDS_CAP="plugin not installed"; GRANT_CMD=""
 if [ "$NO_PLUGIN" = 0 ]; then
   say "Installing the live-cards Hermes plugin to $PLUGIN_DIR"
   mkdir -p "$HERMES_HOME/plugins"; rm -rf "$PLUGIN_DIR"; mkdir -p "$PLUGIN_DIR"
   cp "$REPO/plugin/plugin.yaml" "$REPO/plugin/__init__.py" "$PLUGIN_DIR/"
   printf '{"config": "%s"}\n' "$DIR/config.json" > "$PLUGIN_DIR/cardhub.json"
   own "$HERMES_HOME/plugins"
-  # Plugins are opt-in in Hermes. Enabling without a terminal does not grant capabilities; that needs you.
-  if as_user env HERMES_HOME="$HERMES_HOME" HOME="$RUN_HOME" timeout 60 "$HERMES_BIN" plugins enable live-cards </dev/null >/dev/null 2>&1; then
-    PLUGIN_STATE="installed and enabled (restart Hermes to load it)"
+  # Plugins are opt-in in Hermes. `plugins enable` switches the plugin on from anywhere, but it grants the declared
+  # "conversation.cards" capability only at its own y/N prompt on a terminal: without one it fails closed, and Hermes
+  # has no flag, config command or env var that grants it for you. So: ask now if we have a terminal, else say how.
+  hermes_as_owner() { as_user env HERMES_HOME="$HERMES_HOME" HOME="$RUN_HOME" "$@"; }
+  if [ -t 0 ] && [ -t 1 ]; then
+    say "Enabling the plugin. Hermes will ask whether live-cards may post cards into your chats: answer y."
+    hermes_as_owner timeout --foreground 300 "$HERMES_BIN" plugins enable live-cards && ENABLED=1 || ENABLED=0
   else
-    PLUGIN_STATE="installed; enable it with: hermes plugins enable live-cards"
-    warn "Couldn't enable the plugin automatically. Run: hermes plugins enable live-cards   (then restart Hermes)"
+    hermes_as_owner timeout 60 "$HERMES_BIN" plugins enable live-cards </dev/null >/dev/null 2>&1 && ENABLED=1 || ENABLED=0
+  fi
+  # the one command the owner can paste, as short as this install allows
+  GRANT_CMD="plugins enable live-cards"
+  if [ "$(command -v hermes 2>/dev/null || true)" = "$HERMES_BIN" ]; then GRANT_CMD="hermes $GRANT_CMD"; else GRANT_CMD="$HERMES_BIN $GRANT_CMD"; fi
+  if [ "$(id -un)" = "$RUN_AS" ]; then
+    [ "$HERMES_HOME" = "$RUN_HOME/.hermes" ] || GRANT_CMD="HERMES_HOME=$HERMES_HOME $GRANT_CMD"
+  elif command -v sudo >/dev/null; then   # -H: Hermes finds its home through HOME
+    [ "$HERMES_HOME" = "$RUN_HOME/.hermes" ] || GRANT_CMD="HERMES_HOME=$HERMES_HOME $GRANT_CMD"
+    GRANT_CMD="sudo -u $RUN_AS -H $GRANT_CMD"
+  else
+    GRANT_CMD="runuser -u $RUN_AS -- env HOME=$RUN_HOME HERMES_HOME=$HERMES_HOME $GRANT_CMD"
+  fi
+  if [ "$ENABLED" = 1 ]; then
+    PLUGIN_STATE="installed and enabled (restart Hermes to load it)"
+    if hermes_as_owner timeout 60 "$HERMES_BIN" plugins capabilities live-cards </dev/null 2>/dev/null | grep -q 'conversation\.cards: granted'; then
+      CARDS_CAP="granted"
+    else
+      CARDS_CAP="not granted yet (one command, below)"
+    fi
+  else
+    PLUGIN_STATE="installed, NOT enabled (one command, below)"
+    CARDS_CAP="not granted yet (one command, below)"
+    warn "Couldn't enable the plugin automatically. Run: $GRANT_CMD   (then restart Hermes)"
   fi
 fi
 if [ "$NO_SKILL" = 0 ]; then
@@ -409,12 +639,13 @@ fi
 # ---------------------------------------------------------------- 10. Record what we did (for uninstall + re-runs)
 I_NAME="$NAME" I_SERVICE="$SERVICE" I_UNIT="${UNIT:-}" I_PORT="$PORT" I_TS="$TS_PORT" I_NOTS="$NO_TS" I_USER="$RUN_AS" \
 I_SKILL="$([ "$NO_SKILL" = 1 ] || echo "$SKILL_DIR")" I_PLUGIN="$([ "$NO_PLUGIN" = 1 ] || echo "$PLUGIN_DIR")" \
-I_DIR="$DIR" I_HH="$HERMES_HOME" I_PYTHON="$PYTHON" I_BIN="$HERMES_BIN" \
+I_DIR="$DIR" I_HH="$HERMES_HOME" I_PYTHON="$PYTHON" I_BIN="$HERMES_BIN" I_SANDBOX="$SANDBOX" I_RUNHOME="$RUN_HOME" \
 "$PYTHON" - "$DIR/install.json" <<'PYEOF'
 import json, os, sys, time
 E = os.environ
 json.dump({"name": E["I_NAME"], "service": E["I_SERVICE"], "unit": E["I_UNIT"], "port": int(E["I_PORT"]),
            "ts_port": int(E["I_TS"]) if E["I_TS"] else None, "tailscale": E["I_NOTS"] == "0", "run_as": E["I_USER"],
+           "run_home": E["I_RUNHOME"], "sandbox": E["I_SANDBOX"],
            "skill_dir": E["I_SKILL"], "plugin_dir": E["I_PLUGIN"], "dir": E["I_DIR"], "hermes_home": E["I_HH"],
            "hermes_bin": E["I_BIN"], "python": E["I_PYTHON"], "installed": time.strftime("%Y-%m-%dT%H:%M:%S")},
           open(sys.argv[1], "w"), indent=2)
@@ -424,10 +655,12 @@ own "$DIR/install.json"
 cat <<DONE
 
 Hermes Live Cards is installed.
-  service   : $NAME ($SERVICE, runs as $RUN_AS)   local http://127.0.0.1:$PORT
+  service   : $NAME ($SERVICE, runs as $RUN_AS${SANDBOX:+, systemd sandbox $SANDBOX})   local http://127.0.0.1:$PORT
   cards via : $BASE
   code+data : $DIR   (config.json holds your keys; mode 0600, never share it)
   plugin    : $PLUGIN_STATE
+  cards cap : $CARDS_CAP
+  $PUSH_LINE
   skill     : $([ "$NO_SKILL" = 0 ] && echo "$SKILL_DIR" || echo "not installed")
   takeover  : $(case "$CFG_OUT" in *takeover-on*) echo ON;; *) echo "off (enable: ./install.sh --enable-takeover)";; esac)
 
@@ -435,11 +668,20 @@ Cards that say "needs setup" above show a checklist when you open them: tap "Set
 agent walks you through it in the chat (secrets go into a vault card, never the chat). Extras are off until you
 switch them on: ask Hermes to "show the cards card".
 
-Optional, in Hermes' own config (both are your call, neither is switched on for you):
-  hermes plugins enable live-cards            grant "conversation.cards" when asked: cards can then arrive without a model turn
+Optional, in Hermes' own config (your call, never switched on for you):
   security.approval.transport: live-cards     every Hermes approval becomes a card + phone push you can tap
 
 Prove it: post the line this prints into a Hermes chat (iOS or desktop app):
   $PYTHON $DIR/card.py new --title "Live cards are working"
 Uninstall: $DIR/uninstall.sh
 DONE
+case "$CARDS_CAP" in "not granted"*)
+  cat <<ONESTEP
+
+One step left. Run this one command in a terminal on this machine (as $RUN_AS, the user Hermes runs as) and answer y:
+  $GRANT_CMD
+Why: Hermes only grants a plugin's "conversation.cards" capability at its own y/N prompt on a terminal, and that
+capability is what lets a card arrive in your chat without a model turn. Then restart Hermes.
+ONESTEP
+  ;;
+esac

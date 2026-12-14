@@ -9,10 +9,14 @@
   hang up    POST {tw}/2010-04-01/Accounts/<sid>/Calls/<call sid>.json   Status=completed
   take over  the same Twilio call update with Twiml=<Response><Dial>owner</Dial></Response>
 
-Secrets come from the Hermes vault at the moment of use: Twilio is the login saved for https://api.twilio.com
-(identifier = Account SID, password = auth token); ElevenLabs the one saved for https://api.elevenlabs.io.
+Secrets come from the Hermes vault at the moment of use, as API tokens (hub.get_secret, kind "api": never a website
+login): Twilio is the one saved for https://api.twilio.com (identifier = Account SID, password = auth token);
+ElevenLabs the one saved for https://api.elevenlabs.io. While a call is live the resolved secret is kept in memory
+for up to two minutes at a time (no new vault process every poll) and dropped when the call ends.
 Base URLs can be changed in config.json only ("calls": {"elevenlabs_url", "twilio_url"}), never by guided
-setup: a key is only ever sent to the place the box's owner configured.
+setup: a key is only ever sent to the place the box's owner configured. The values that steer a call (agent id,
+phone number id, your own number, the published hook address) can be proposed by the agent but only take effect
+after your tap on a confirm face that shows the old and the new value.
 """
 import asyncio, json, re, time, uuid
 from collections import Counter
@@ -45,8 +49,8 @@ def _valid(key, pattern):
     return bool(re.fullmatch(pattern, str(hub.conf("calls").get(key) or "")))
 
 
-async def _el(method, path, body=None, timeout=20):
-    sec = await hub.get_secret(EL_ORIGIN)
+async def _el(method, path, body=None, timeout=20, ttl=0):
+    sec = await hub.get_secret(EL_ORIGIN, ttl=ttl)      # ttl: a live call polls every few seconds; one vault read serves them all
     if not sec:
         raise RuntimeError("No ElevenLabs API key is saved in the vault.")
     async with hub.http().request(method, _el_base() + path, json=body, headers={"xi-api-key": sec["password"]},
@@ -157,10 +161,10 @@ class TwilioElevenLabs(VoiceAdapter):
 
     def setup_fields(self):
         return [
-            {"id": "agent_id", "label": "ElevenLabs agent id", "hint": "From the agent's page in ElevenLabs, e.g. agent_…", "type": "text", "pattern": ID},
-            {"id": "phone_number_id", "label": "ElevenLabs phone number id", "hint": "From Phone numbers in ElevenLabs, e.g. phnum_…", "type": "text", "pattern": ID},
-            {"id": "owner_number", "label": "Your own phone number", "hint": "International format, e.g. +15550100.", "type": "text", "pattern": E164},
-            {"id": "hook_base", "label": "Published callback address (optional)", "type": "text", "pattern": r"https://[A-Za-z0-9.\-]+(:\d+)?",
+            {"id": "agent_id", "label": "ElevenLabs agent id", "hint": "From the agent's page in ElevenLabs, e.g. agent_…", "type": "text", "pattern": ID, "confirm": True},
+            {"id": "phone_number_id", "label": "ElevenLabs phone number id", "hint": "From Phone numbers in ElevenLabs, e.g. phnum_…", "type": "text", "pattern": ID, "confirm": True},
+            {"id": "owner_number", "label": "Your own phone number", "hint": "International format, e.g. +15550100.", "type": "text", "pattern": E164, "confirm": True},
+            {"id": "hook_base", "label": "Published callback address (optional)", "type": "text", "pattern": r"https://[A-Za-z0-9.\-]+(:\d+)?", "confirm": True,
              "hint": "Only if you published /hook for mid-call questions, e.g. https://machine.tailnet.ts.net:8443"},
         ]
 
@@ -193,7 +197,7 @@ class TwilioElevenLabs(VoiceAdapter):
         try:
             while True:
                 try:
-                    st, d = await _el("GET", f"/v1/convai/conversations/{conv}")
+                    st, d = await _el("GET", f"/v1/convai/conversations/{conv}", ttl=120)
                 except RuntimeError:
                     raise
                 except Exception as e:
@@ -244,12 +248,13 @@ class TwilioElevenLabs(VoiceAdapter):
         finally:
             mon.cancel()
             _RT.pop(conv, None)
+            hub.forget_secrets()      # the call is over: nothing stays in memory
 
     async def _monitor(self, conv, rt, on_event):
         """The enterprise monitoring socket, if this account has it. Never raises; silence means polling only."""
         url = re.sub(r"^http", "ws", _el_base()) + f"/v1/convai/conversations/{conv}/monitor"
         try:
-            sec = await hub.get_secret(EL_ORIGIN)
+            sec = await hub.get_secret(EL_ORIGIN, ttl=120)
             async with ClientSession(timeout=ClientTimeout(total=None, sock_connect=10)) as s:
                 for attempt in range(6):          # the conversation has to be active before the socket opens
                     try:

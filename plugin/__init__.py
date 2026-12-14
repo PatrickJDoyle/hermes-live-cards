@@ -11,7 +11,12 @@ What lives here (inside the Hermes gateway process) and why:
                      Hermes approval becomes a card + inbox item + phone push, and your tap answers it.
   on_session_prompt  prompts open in other chats show in the inbox (read-only: Hermes lets plugins see
                      these, but only an approval transport may answer).
-  pre_tool_call      while you hold the agent's browser in a takeover card, its browser tools are blocked.
+  pre_tool_call      while you hold the agent's browser in a takeover card, every browser tool is blocked; and a
+                     read-only background run (email triage) may only call tools on its read-only allowlist.
+
+Under `plugins.isolation: host` Hermes runs this plugin in a separate host process where post_card and
+register_approval_transport do not exist (they raise). The plugin detects that and degrades: cards the hub sends
+outside a turn fall back to a phone push, approvals stay in the chat that asked, and everything else works.
 
 What stays in the separate cardhub service: serving the cards. A card is a sandboxed page with an opaque
 origin; it cannot call into Hermes, so it needs an HTTP endpoint it can reach from the phone (tailnet).
@@ -33,10 +38,47 @@ from pathlib import Path
 log = logging.getLogger("live-cards")
 TOOLSET = "live_cards"
 _state = {"fence": False, "fence_at": 0.0, "session": "", "transport_busy": 0, "stop": False}
-# Tools that change the page. Looking (snapshot / vision) stays allowed while the user drives.
-BROWSER_WRITE = {"browser_exec", "browser_cdp", "browser_press", "browser_type", "browser_dialog", "browser_vault",
-                 "browser_click", "browser_navigate", "browser_scroll", "browser_back", "browser_fill"}
-BROWSER_READ = {"browser_snapshot", "browser_vision", "browser_screenshot", "browser_console", "browser_get_images"}
+# Every tool stock Hermes has for the agent's browser (tools/*.py: registry.register(name=...)), plus computer_use,
+# which can click anywhere on the desktop. ALL of them are blocked while the user holds the browser: there is no
+# "read-only" exception, because browser_exec / browser_cdp can read and write alike. Any other tool whose name
+# starts with "browser_" (a browser plugin such as Camofox, or a tool added by a later Hermes) is blocked by prefix.
+# tests/test_units.py reads the Hermes source and fails if a browser tool appears that is in neither set.
+BROWSER_TOOLS = frozenset({"browser_exec", "browser_cdp", "browser_vault", "browser_dialog", "drive_preview", "computer_use"})
+NOT_THE_BROWSER = frozenset({"desktop_preview", "annotate_preview"})    # the desktop app's own preview pane and its overlay
+_MCP_BROWSER = re.compile(r"^mcp__[A-Za-z0-9]*(browser|playwright|puppeteer|chrome|chromium|cdp|selenium)", re.I)
+HOST_ISOLATED = os.environ.get("HERMES_PLUGIN_HOST_PROCESS") == "1"     # plugins.isolation: host
+
+# A read-only run (email triage) is started by the hub under a session id with this prefix. In such a session only
+# tools that can be shown to read are allowed: default deny. See _ro_allowed.
+RO_PREFIX = "lc-ro-"
+_READ_WORDS = frozenset("list search get read fetch find query view show lookup count".split())
+_WRITE_WORDS = frozenset(("send reply forward delete trash untrash archive label unlabel modify update create draft drafts move mark "
+                          "unsubscribe write post put patch remove add insert batch import export upload execute run share spam "
+                          "set edit star unstar snooze mute block filter rule settings").split())
+
+
+def fenced_tool(name: str) -> bool:
+    """Is this one of the agent's browser tools (blocked while the user drives the browser)?"""
+    return name in BROWSER_TOOLS or (name.startswith("browser_") and name not in NOT_THE_BROWSER) or bool(_MCP_BROWSER.match(name))
+
+
+def _words(name: str) -> set:
+    return set(re.findall(r"[a-z]+", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name).lower()))
+
+
+def _ro_allowed(name: str, cfg: dict | None = None) -> bool:
+    """May a read-only run call this tool? Only (a) a tool the owner listed by exact name in cardhub config.json
+    "email": {"read_tools": [...]}, or (b) an MCP / connector tool whose name has a read verb and no write verb
+    (search_threads, get_message, GMAIL_FETCH_EMAILS). Everything else is refused: the terminal, code execution,
+    files, the browser, memory, cron, messaging, delegation, and every mail tool that could change the mailbox."""
+    email = (cfg if cfg is not None else _config()).get("email")
+    allow = email.get("read_tools") if isinstance(email, dict) else None
+    if isinstance(allow, list) and name in [str(x) for x in allow]:
+        return True
+    if not name.startswith(("mcp__", "connectors__")):
+        return False
+    w = _words(name.split("__", 2)[-1])
+    return bool(w & _READ_WORDS) and not (w & _WRITE_WORDS)
 
 
 # ---------------- talking to cardhub ----------------
@@ -118,7 +160,7 @@ def _show(ctx, card_path: str, text: str = "") -> dict:
     """How the agent should put this card in the chat. The preview line always works; when the user granted
     `conversation.cards` and set "post_cards": true in cardhub's config, the card is posted directly instead."""
     line = f'::preview{{file="{card_path}"}}'
-    if _config().get("post_cards") is True:
+    if _config().get("post_cards") is True and not HOST_ISOLATED:
         try:
             r = ctx.post_card({"text": text or "Live card", "directive": {"name": "preview", "attrs": {"file": card_path}}})
             if isinstance(r, dict) and r.get("ok"):
@@ -170,10 +212,12 @@ def _tools(ctx):
         app = str(params.get("app") or "").strip().lower()
         if action == "list":
             return _ok(cards=[{"app": n, "title": c["title"], "tier": c["tier"], "on": c["enabled"], "ready": c["ready"],
+                               **({"hidden_until_set_up": True} if c.get("hidden") else {}),
                                "missing": [r["label"] for r in c["requires"] if not r["ok"] and not r["optional"]],
                                "optional_missing": [r["label"] for r in c["requires"] if not r["ok"] and r["optional"]]}
                               for n, c in sorted(_cards().items())],
-                       note="Guide a setup with card_setup status app=<app>, then references/setup.md for that card.")
+                       note="Guide a setup with card_setup status app=<app>, then references/setup.md for that card. A card marked "
+                            "hidden_until_set_up is not offered to the user unless they ask for what it does.")
         if not re.fullmatch(r"[a-z][a-z0-9_]{1,30}", app):
             return _err("app is required (a card name from card_setup action=list)")
         if action in ("enable", "disable"):
@@ -207,6 +251,13 @@ def _tools(ctx):
             return _fail(st, d)
         missing = [r for r in d.get("requires", []) if not r["ok"] and not r["optional"]]
         failed = [r for r in d.get("requires", []) if r.get("verified") is False]
+        if d.get("needs_confirm"):
+            path = _call("/x/cards/open", {})[1].get("card")
+            shown = _show(ctx, path, "Cards") if path else {"note": "Show the Cards card (show_card card=cards)."}
+            return _ok(app=app, ready=False, saved=d.get("saved"), needs_confirm=d["needs_confirm"], **shown,
+                       next="NOT saved yet: " + ", ".join(d["needs_confirm"]) + " decide where calls, tokens or deploys go, so only the user "
+                            "can set them. Show the Cards card: it has a Confirm face with the old and the new value. After their tap, "
+                            "card_setup check. You cannot confirm it yourself.")
         return _ok(app=app, ready=bool(d.get("ready")) and not failed, saved=d.get("saved"),
                    missing=[{"id": r["id"], "label": r["label"], "how": r.get("how")} for r in missing],
                    failed_checks=[{"id": r["id"], "label": r["label"], "detail": r.get("detail")} for r in failed],
@@ -359,12 +410,14 @@ def _tools(ctx):
             if not body.get("to") or not body.get("brief"):
                 return _err("to (international format, e.g. +15550123) and brief are required")
             st, d = _call("/x/calls/new", body)
+            if st == 409 and d.get("setup_needed"):       # no card is made: Calls stays out of the chat until it is set up
+                return _err("Calls isn't set up on this install (needs Twilio + ElevenLabs), so no call card was made. Tell the user in one "
+                            "line and offer to set it up (card_setup status app=calls; references/setup.md, section calls).",
+                            setup_needed=d["setup_needed"])
             if st != 200:
                 return _fail(st, d)
-            extra = {"setup_needed": d["setup_needed"]} if d.get("setup_needed") else {}
-            return _ok(id=d["id"], **extra, **_show(ctx, d["card"], "Call"),
-                       next=("Calls isn't set up yet: the card shows what is missing. Offer to walk the user through it (references/setup.md, section calls)."
-                             if extra else "Only the user can dial, by tapping Dial in the card. Then card_call wait."))
+            return _ok(id=d["id"], **_show(ctx, d["card"], "Call"),
+                       next="Only the user can dial, by tapping Dial in the card. Then card_call wait.")
         cid = str(params.get("id") or "")
         if not cid:
             return _err("id is required")
@@ -424,8 +477,8 @@ def _tools(ctx):
         ("show_card", show_card, S(
             "Show one of the user's live cards in the chat: today (their day), inbox (everything waiting on their OK), "
             "routines (scheduled jobs and failures), library (files you made), email (inbox triage), cards (the card store: "
-            "what is on, what needs setup), and, when switched on, prices, deploys, health, update, usage. Use this instead of a wall of text.",
-            {"card": {"type": "string", "description": "today | inbox | routines | library | email | cards | prices | deploys | health | update | usage"}}, ["card"])),
+            "what is on, what needs setup), and, when switched on, prices, deploys, health, update. Use this instead of a wall of text.",
+            {"card": {"type": "string", "description": "today | inbox | routines | library | email | cards | prices | deploys | health | update"}}, ["card"])),
         ("card_setup", card_setup, S(
             "Set a card up with the user, or switch one on. action=list: every card, whether it is on and ready. action=status app: "
             "what that card still needs, how to get each thing, and which plain values you may save. action=set app values: save those "
@@ -435,7 +488,7 @@ def _tools(ctx):
              "values": {"type": "object", "description": "set: {id: value} using the ids from status.settable"}}, ["action"])),
         ("card_do", card_do, S(
             "Do one of the small things a card allows you without the user's tap, e.g. prices: add {url, title, target} / remove {id} / refresh; "
-            "health: add_host {host} / remove_host {host}; email: triage. It can never approve, buy, dial, deploy, fix or update: "
+            "health: add_host {host} (only proposes it: the user must confirm the host key fingerprint with a tap in the card) / remove_host {host}; email: triage. It can never approve, buy, dial, deploy, fix or update: "
             "those wait for the user's tap in the card.",
             {"card": s, "action": s, "url": s, "title": s, "target": {"type": "number"}, "id": s, "host": s, "text": s}, ["card", "action"])),
         ("card_job", card_job, S(
@@ -494,12 +547,23 @@ def fence_active() -> bool:
     return bool(_state["fence"]) and time.time() - _state["fence_at"] < 90
 
 
-def on_pre_tool_call(tool_name: str = "", args=None, **_):
+RO_BLOCK = ("This is a read-only background run (email triage). That tool is not on its read-only allowlist, so it was not "
+            "run. Do not try another way: finish with what you could read, or answer [] if you could not read the mail.")
+FENCE_BLOCK = ("The user is driving your browser in a takeover card right now. Do not touch the page. "
+               "Call card_takeover with action=wait until they hand back, then continue.")
+
+
+def on_pre_tool_call(tool_name: str = "", args=None, session_id: str = "", task_id: str = "", **_):
+    name = str(tool_name or "")
+    if str(session_id or "").startswith(RO_PREFIX) or str(task_id or "").startswith(RO_PREFIX):
+        try:
+            ok = _ro_allowed(name)
+        except Exception:
+            ok = False          # a hook that raises does not block in Hermes, so never let this one raise: fail closed
+        return None if ok else {"action": "block", "message": RO_BLOCK}
     try:
-        name = str(tool_name or "")
-        if name.startswith("browser") and name not in BROWSER_READ and (name in BROWSER_WRITE or name.startswith("browser_")) and fence_active():
-            return {"action": "block", "message": "The user is driving your browser in a takeover card right now. Do not touch the page. "
-                                                  "Call card_takeover with action=wait until they hand back, then continue."}
+        if fenced_tool(name) and fence_active():
+            return {"action": "block", "message": FENCE_BLOCK}
     except Exception:
         pass
     return None
@@ -567,7 +631,8 @@ def _outbox_loop(ctx):
     since = None
     while not _state["stop"]:
         try:
-            q = f"/api/outbox?since={since if since is not None else 10**12}&fence={'1' if _state['fence'] else '0'}"
+            q = (f"/api/outbox?since={since if since is not None else 10**12}&fence={'1' if _state['fence'] else '0'}"
+                 f"&caps=ro,fence2{',host' if HOST_ISOLATED else ''}")
             st, d = _call(q, timeout=40)
             if st != 200:
                 time.sleep(15)
@@ -580,7 +645,7 @@ def _outbox_loop(ctx):
             for it in d.get("items", []):
                 since = max(since, int(it["i"]))
                 posted = False
-                if _state["session"]:
+                if _state["session"] and not HOST_ISOLATED:      # host isolation has no post_card: the hub pushes instead
                     try:
                         r = ctx.post_card({"id": f"lc-{it['i']}-{int(it.get('t', 0))}", "text": str(it.get("text") or "")[:1900],
                                            "directive": {"name": "preview", "attrs": {"file": str(it["card"])}}}, session_key=_state["session"])
@@ -605,10 +670,14 @@ def register(ctx):
             ctx.register_hook(hook, fn)
         except Exception:        # older Hermes without these hooks: the rest still works
             log.info("live-cards: %s not available on this Hermes", hook)
-    try:
-        ctx.register_approval_transport("live-cards", present_approval)
-    except Exception:
-        log.info("live-cards: approval transports not available on this Hermes")
+    if HOST_ISOLATED:
+        log.info("live-cards: plugins.isolation is 'host': no approval transport and no post_card there; cards sent "
+                 "outside a turn arrive as phone pushes. Use plugins.isolation: in_process for both.")
+    else:
+        try:
+            ctx.register_approval_transport("live-cards", present_approval)
+        except Exception:
+            log.info("live-cards: approval transports not available on this Hermes")
     _state["stop"] = False
     t = threading.Thread(target=_outbox_loop, args=(ctx,), name="live-cards-outbox", daemon=True)
     t.start()

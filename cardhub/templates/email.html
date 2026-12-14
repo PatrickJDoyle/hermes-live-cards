@@ -75,5 +75,5 @@ function render(){if(!S)return;const run=S.status==='running',items=S.items||[],
  $('err').textContent=lerr||(S.error&&!run?S.error:'')}
 G.onSettings(render);
 G.every(30000,render);
-G.live({interval:2000,onData(d,st){D=d;if(st){S=st;render()}},floor:()=>!!S&&S.status==='running'});
+G.live({interval:2000,onData(d,st){D=d;if(st){S=st;render()}},floor:()=>!!S&&S.status==='running'&&'work'});
 </script></body></html>

@@ -26,6 +26,7 @@
 .empty svg circle{fill:none;stroke:var(--green);stroke-width:2.3}
 .empty svg path{fill:none;stroke:var(--green);stroke-width:2.8;stroke-linecap:round;stroke-linejoin:round}
 .empty b{font-size:15px}.empty span{font-size:12.5px;color:var(--mu)}
+.tapnote{font-size:11.5px;color:var(--mu);margin-top:8px;overflow-wrap:anywhere}
 .err{color:var(--red);font-size:12px;margin-top:10px}
 .hide{display:none!important}
 </style></head><body><div class="wrap g-stage"><div class="glass g-card g-in">
@@ -44,28 +45,34 @@
 const {esc,$}=G;let S=null,idx=0,busy=false,touchX=null;
 const APPCOL={run:'#32ade6',vault:'#8e8e93',draft:'#5e5ce6',takeover:'#ff9f0a',hermes:'#bf5af2'};
 const items=()=>{const L=(S&&S.items||[]).slice();if(G.set.order==='oldest')L.reverse();return L};
-const lowAct=it=>(it.actions||[]).find(a=>a.low_risk);
-// each item carries the scoped token of the card that owns it: the tap goes to that card's own action handler
-const press=(it,a)=>G.post(a.action,a.payload||{},{cid:it.owner_cid,tok:it.tok,quiet:true});
-async function doAction(it,a){if(busy)return;busy=true;$('err').textContent='';
- try{await press(it,a)}catch(e){$('err').textContent=e.message}
+const lowAct=it=>(it.actions||[]).find(a=>a.low_risk&&!a.tap);
+// the inbox holds no other card's token: it asks the hub to press this exact pending action (the hub decides if it may)
+const press=(it,a,i)=>G.post('press',{item:it.id,i:i,action:a.action},{quiet:true});
+async function doAction(it,a,i){if(busy)return;busy=true;$('err').textContent='';
+ try{await press(it,a,i)}catch(e){$('err').textContent=e.message}
  busy=false;G.refresh(true)}
 async function allowAll(){if(busy||!S)return;busy=true;$('err').textContent='';const failed=[];
- for(const it of items()){const a=lowAct(it);if(!a)continue;try{await press(it,a)}catch(e){failed.push(it.title)}}
+ for(const it of items()){const a=lowAct(it);if(!a)continue;try{await press(it,a,it.actions.indexOf(a))}catch(e){failed.push(it.title)}}
  busy=false;if(failed.length)$('err').textContent="Couldn't allow: "+failed.join(', ');G.refresh(true)}
 function clamp(){const L=items().length;if(!L){idx=0;return}if(idx<0)idx=L-1;if(idx>=L)idx=0}
 function nav(d){idx+=d;clamp();render()}
 G.on('click','[data-nav]',el=>nav(+el.dataset.nav));
 G.on('click','[data-a=allow-all]',allowAll);
-G.on('click','[data-i]',el=>{const it=items()[idx];if(!it)return;const a=(it.actions||[])[+el.dataset.i];if(a)doAction(it,a)});
+G.on('click','[data-i]',el=>{const it=items()[idx];if(!it)return;const i=+el.dataset.i,a=(it.actions||[])[i];if(a)doAction(it,a,i)});
+// outside-world actions (dial, send, buy, deploy, approve) are tapped in the card that owns them, never from here
+G.on('click','[data-show]',async()=>{const it=items()[idx];if(!it||busy)return;busy=true;$('err').textContent='';
+ try{await G.post('show',{item:it.id},{quiet:true});G.toast('That card is in the chat now. Tap it there.')}catch(e){$('err').textContent=e.message}
+ busy=false});
 $('stage').addEventListener('pointerdown',e=>{touchX=e.clientX});
 $('stage').addEventListener('pointerup',e=>{if(touchX==null)return;const dx=e.clientX-touchX;touchX=null;if(Math.abs(dx)>40)nav(dx<0?1:-1)});
-function itemHtml(it){const col=/^#[0-9a-f]{6}$/i.test(it.color||'')?it.color:(APPCOL[it.app]||'#8e8e93'),low=!!lowAct(it),acts=it.actions||[];
+function itemHtml(it){const col=/^#[0-9a-f]{6}$/i.test(it.color||'')?it.color:(APPCOL[it.app]||'#8e8e93'),low=!!lowAct(it),acts=it.actions||[],taps=acts.filter(a=>a.tap);
  return '<div class="g-pane" data-k="'+esc(it.id)+'"><div class=pane>'+
   '<div class=chip-row><span class=appchip style="background:'+col+'">'+esc(it.app_label)+'</span>'+
   (G.set.show_risk===false||!acts.length?'':'<span class="risk '+(low?'low':'high')+'">'+(low?'Low risk':'Outside-world')+'</span>')+'</div>'+
   '<div class=ititle>'+esc(it.title)+'</div><div class=iwhy>'+esc(it.why)+'</div>'+
-  (acts.length?'<div class=acts>'+acts.map((a,i)=>'<button type=button class="g-btn sm '+esc(a.style||'')+'" data-i="'+i+'">'+esc(a.label)+'</button>').join('')+'</div>'
+  (acts.length?'<div class=acts>'+acts.map((a,i)=>a.tap?'':'<button type=button class="g-btn sm '+esc(a.style||'')+'" data-i="'+i+'">'+esc(a.label)+'</button>').join('')+
+    (taps.length&&it.can_show?'<button type=button class="g-btn sm tint" data-show=1>Open card</button>':'')+'</div>'+
+    (taps.length?'<div class=tapnote>'+esc(taps.map(a=>a.label).join(' / '))+': tap it in its own card.</div>':'')
    :'<div class=iwhy style="margin-top:10px">Answer it in that chat.</div>')+'</div></div>'}
 function render(){if(!S)return;const L=items();
  $('cnt').textContent=L.length?L.length+' thing'+(L.length===1?'':'s')+' waiting on you':'All caught up';

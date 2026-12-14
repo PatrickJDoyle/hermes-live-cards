@@ -6,6 +6,7 @@
 //   settings  : flip in place, save through the card's own action, apply live to another copy, "just this card"
 //   setup     : the "Set up" face of every card that has requirements, the per-section hints, the switched-off face
 //   store     : the Cards card: tiers, real toggles against the hub (no restart), setup from the store
+//   confirm   : the sensitive-setup confirm face (old value next to new), applied only by a tap
 //   calls     : the Calls card's approval, live and summary faces
 // Per-card content lives in tests/cards/<name>.js: { demo, hostile, faces } (made-up demo copy and hostile strings).
 const T = JSON.parse(process.env.CARD_TEST);
@@ -40,13 +41,13 @@ const DEMO = {
       { id: 'j3', name: 'Weekly backup check', schedule: 'Sun at 03:00', ok: true, paused: true, protected: false, next_run: null, last_run: '6d ago', dots: [1, 1, 1].map(o => ({ ok: !!o })) },
       { id: 'j4', name: 'Price watch', schedule: 'every 6h at :15', ok: true, paused: false, protected: false, next_run: 'in 2h', next_ts: now() + 7200, last_run: '4h ago', dots: [1, 1, 1, 1, 1, 1].map(o => ({ ok: !!o })) },
       { id: 'j5', name: 'Payroll export', schedule: 'monthly on the 1st at 06:00', ok: true, paused: false, protected: true, next_run: 'in 18d', next_ts: now() + 1.5e6, last_run: '12d ago', dots: [1, 1].map(o => ({ ok: !!o })) }] } }),
-  inbox: (tok) => ({ state: { n: 3, items: [
-      { id: 'a', app: 'run', app_label: 'Laptop order', owner_cid: T.cards.job.id, tok, title: 'Order the ThinkBook 14 for 1,249?', why: 'From shop.example · delivery Thursday · card ending 4242', updated: now() - 60, low_risk: false,
-        actions: [{ label: 'Deny', action: 'approval', payload: { choice: 'deny' }, style: 'red' }, { label: 'Allow once', action: 'approval', payload: { choice: 'once' }, style: 'green' }] },
-      { id: 'b', app: 'draft', app_label: 'Draft', owner_cid: T.cards.job.id, tok, title: 'Re: Friday plans → sam@example.com', why: 'Hi Sam,\n\nFriday works. Shall we say 7pm at the usual place?', updated: now() - 300, low_risk: false,
-        actions: [{ label: 'Discard', action: 'discard', payload: {}, style: 'ghost' }, { label: 'Send', action: 'send', payload: {}, style: 'green' }] },
-      { id: 'c', app: 'hello', app_label: 'Photo sorter', owner_cid: T.cards.job.id, tok, title: 'Move 214 screenshots to an album?', why: 'Nothing is deleted.', updated: now() - 900, low_risk: true,
-        actions: [{ label: 'Skip', action: 'noop', payload: {}, style: 'ghost' }, { label: 'Allow', action: 'noop', payload: {}, style: 'green', low_risk: true }] }] } }),
+  inbox: () => ({ state: { n: 3, items: [
+      { id: 'a', app: 'run', app_label: 'Laptop order', can_show: true, title: 'Order the ThinkBook 14 for 1,249?', why: 'From shop.example · delivery Thursday · card ending 4242', updated: now() - 60, low_risk: false,
+        actions: [{ label: 'Deny', action: 'approval', style: 'red', tap: false }, { label: 'Allow once', action: 'approval', style: 'green', tap: true }] },
+      { id: 'b', app: 'draft', app_label: 'Draft', can_show: true, title: 'Re: Friday plans → sam@example.com', why: 'Hi Sam,\n\nFriday works. Shall we say 7pm at the usual place?', updated: now() - 300, low_risk: false,
+        actions: [{ label: 'Discard', action: 'discard', style: 'ghost', tap: false }, { label: 'Send', action: 'send', style: 'green', tap: true }] },
+      { id: 'c', app: 'hello', app_label: 'Photo sorter', can_show: true, title: 'Move 214 screenshots to an album?', why: 'Nothing is deleted.', updated: now() - 900, low_risk: true,
+        actions: [{ label: 'Skip', action: 'noop', style: 'ghost', tap: false }, { label: 'Allow', action: 'noop', style: 'green', low_risk: true, tap: false }] }] } }),
   library: () => ({ state: { n: 6, items: [['Q4 budget summary.xlsx', 'xlsx', 48211], ['Laptop comparison.md', 'md', 5120], ['flight-options.csv', 'csv', 1900], ['Garden plan.pdf', 'pdf', 880000], ['kitchen-moodboard.png', 'img', 2400000], ['report.html', 'html', 30100]]
       .map((f, i) => ({ id: 'f' + i, name: f[0], ext: f[1], size: f[2], size_h: f[2] > 1e6 ? (f[2] / 1048576).toFixed(1) + 'MB' : (f[2] / 1024).toFixed(1) + 'KB', mtime: now() - i * 86400, date: '2026-12-' + String(13 - i).padStart(2, '0'), folder: i % 2 ? 'Reports' : 'Scratch' })) } }),
   draft: () => ({ state: { v: 3, to: 'sam@example.com', cc: '', subject: 'Re: Friday plans', body: 'Hi Sam,\n\nFriday works for me. Shall we say 7pm at the usual place?\n\nThanks', thread_id: 't1', status: 'draft', attachments: [{ name: 'menu.pdf' }] } }),
@@ -68,7 +69,7 @@ const HOSTILE = {
   today: () => ({ state: { date: E(1), waiting: EVIL.map(t => ({ label: t, say: t })), calendar: { events: EVIL.map(t => ({ title: t, time: t, where: t })) },
       sections: EVIL.map(t => ({ id: t, title: t, icon: t, note: t, say: t, items: EVIL.map(u => ({ title: u, sub: u, time: u, say: u, color: u, avatar: u })) })), weather: { place: E(1), data: { now: 1, now_code: E(0), max: 1, min: 1, pop: E(1), strip: [{ t: E(1), temp: 1, code: E(0) }] } } } }),
   routines: () => ({ state: { total: 6, failing: 6, source: E(1), jobs: EVIL.map((t, i) => ({ id: t, name: t, schedule: t, ok: false, paused: i === 1, protected: i === 2, next_run: t, last_run: t, last_error: t, fix_hint: t, dots: [{ ok: false }] })) } }),
-  inbox: (tok) => ({ state: { n: 6, items: EVIL.map((t, i) => ({ id: t, app: t, app_label: t, owner_cid: T.cards.job.id, tok, title: t, why: t, color: t, low_risk: true, actions: [{ label: t, action: 'noop', payload: { x: t }, style: t, low_risk: true }] })) } }),
+  inbox: () => ({ state: { n: 6, items: EVIL.map((t, i) => ({ id: t, app: t, app_label: t, can_show: true, title: t, why: t, color: t, low_risk: true, actions: [{ label: t, action: t, style: t, low_risk: true, tap: i % 2 === 0 }, { label: t, action: 'noop', style: t, tap: false }] })) } }),
   library: () => ({ state: { n: 6, items: EVIL.map((t, i) => ({ id: 'id' + i, name: t + '.md', ext: 'md', size: 1, size_h: t, mtime: 1, date: t, folder: t })) } }),
   draft: () => ({ state: { v: 1, to: E(1), cc: E(0), subject: E(3), body: E(1), status: 'draft', note: E(3), attachments: EVIL.map(t => ({ name: t })) } }),
   vault: () => ({ state: { v: 1, phase: 'saved', kind: 'login', origin: E(1), label: E(3), saved_label: E(1), identifier: E(3), handle: E(0) } }),
@@ -103,7 +104,7 @@ async function open(browser, file, { width = 375, dark = false, clock = false, h
   }, { css: THEME(dark), hermes });
   if (clock) await page.clock.install();
   page.polls = [];
-  const id = path.basename(file, '.html');
+  const id = path.basename(file, '.html').replace(/\.[0-9a-f]{6}$/, '');      // <cid>.<post>.html: each posting has its own file
   page.on('request', r => { const u = new URL(r.url()); if (r.method() === 'GET' && u.pathname === '/k/' + id) page.polls.push(Date.now()); });
   page.file = file; page.cid = id;
   return page;
@@ -147,7 +148,7 @@ async function governor(browser) {
   ok(floor >= 8 && floor <= 12, 'governor: a running job keeps a 30s floor after the idle stop (not frozen)', floor + ' polls in 5 min');
   ok(await p.evaluate(() => G.status) === 'live', 'governor: a running job card still reads live');
   await fetch(T.url + '/api/emit/' + p.cid, { method: 'POST', headers: { 'X-Admin-Key': T.admin, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'result', summary: 'done' }) });
-  await advance(p, 40);
+  await advance(p, 70);      // the floor has backed off to 60s by now
   ok(await p.evaluate(() => document.querySelector('#res .s') && document.querySelector('#res .s').textContent) === 'done', 'governor: the floor poll picks up the result');
   const done = await count(p, () => advance(p, 300));
   ok(done === 0, 'governor: a finished job stops polling for good', done + ' polls');
@@ -188,15 +189,17 @@ async function xss(browser) {
   HOSTILE.setupface = () => ({ setup: { app: E(0), title: E(1), ready: false, items: EVIL.map((t, i) => ({ id: t, label: t, why: t, ok: i % 2 === 0, optional: i === 3, section: t })) } });
   HOSTILE.hints = () => ({ ...DEMO.today(), setup: { app: 'today', title: E(1), ready: true, items: [{ id: 'calendar', label: E(1), why: E(3), ok: false, optional: true, section: 'calendar' }, { id: 'x', label: E(0), why: E(4), ok: false, optional: true, section: E(1) }] } });
   HOSTILE.offface = () => ({ off: { app: E(0), title: E(1) } });
-  kinds.push(['setupface', 'usage'], ['hints', 'today'], ['offface', 'usage']);
+  // the confirm face (a sensitive setup change waiting for a tap) and the push note are drawn by the shared runtime as well
+  HOSTILE.confirmface = () => ({ ...DEMO.today(), top: { confirm: { app: E(0), title: E(1), nonce: E(4), at: 1, items: EVIL.map(t => ({ id: t, label: t, old: t, new: t })) }, push: { ok: false, why: E(1) } } });
+  kinds.push(['setupface', 'update'], ['hints', 'today'], ['offface', 'update'], ['confirmface', 'today']);
   for (const [name, card] of kinds) {
     const p = await open(browser, T.cards[card].card, { hermes: true });
-    await stub(p, T.cards[card].id, () => HOSTILE[name](T.cards.job.tok));
+    await stub(p, T.cards[card].id, () => HOSTILE[name]());
     await p.route(u => u.pathname.startsWith('/x/library/file'), r => r.fulfill({ json: { text: EVIL.join('\n') }, headers: { 'access-control-allow-origin': '*' } }));
     await go(p, 1100);
     // press everything: toggles, tabs, rows, every data-* button (POSTs are swallowed so nothing real happens)
     await p.route(u => /\/act\/(?!settings)/.test(u.pathname), r => r.request().method() === 'POST' ? r.fulfill({ body: 'ok', headers: { 'access-control-allow-origin': '*' } }) : r.continue());
-    for (const sel of ['[data-toggle]', '[data-type]', '#tabs button', '[data-nav]', '[data-say]', '[data-a]', '[data-act]', '[data-i]', '[data-tab]', '[data-b]', '[data-send]', '[data-row]', '[data-tog]', '[data-su]', '[data-g=setup]', '[data-id]', '[data-x]']) {
+    for (const sel of ['[data-toggle]', '[data-type]', '#tabs button', '[data-nav]', '[data-say]', '[data-a]', '[data-act]', '[data-i]', '[data-tab]', '[data-b]', '[data-send]', '[data-row]', '[data-tog]', '[data-su]', '[data-g=setup]', '[data-id]', '[data-x]', '[data-show]', '[data-cf]', '[data-qopen]']) {
       const els = await p.$$(sel);
       for (const el of els.slice(0, 8)) { try { await el.click({ timeout: 300, force: true }); } catch (e) { } }
     }
@@ -221,7 +224,7 @@ async function layout(browser) {
   for (const kind of kinds) for (const width of [320, 375, 960]) for (const dark of [false, true]) {
     if (width === 320 && dark) continue;
     const p = await open(browser, T.cards[kind].card, { width, dark });
-    await stub(p, T.cards[kind].id, () => DEMO[kind](T.cards.job.tok));
+    await stub(p, T.cards[kind].id, () => DEMO[kind]());
     await go(p, 1500);
     if (kind === 'routines') { const r = await p.$('[data-toggle=j2]'); if (r) await r.click(); await p.waitForTimeout(450); }
     for (const face of ['front', 'back']) {
@@ -308,15 +311,15 @@ async function setupFaces(browser) {
   ok(problems.length === 0, `setup: ${Object.keys(T.bare).length} cards with requirements each show a clean Set up face (tick/cross + why per item) at 375/960, light/dark, and the button sends one hidden turn`, '\n   ' + problems.slice(0, 12).join('\n   '));
 
   // outside the Hermes app there is no window.hermes: the button says so instead of failing
-  let p = await open(browser, T.bare.usage.card); await go(p, 1100);
+  let p = await open(browser, T.bare.update.card); await go(p, 1100);
   await p.click('[data-g=setup]'); await p.waitForTimeout(200);
   ok(/Open this card in the Hermes app/.test(await p.textContent('.g-toast')), 'setup: without the host app the button explains itself');
   await p.context().close();
 
   // once the requirement is met, the same card simply starts working on its next poll (no reload)
   let ready = false;
-  p = await open(browser, T.cards.usage.card);
-  await stub(p, 'usage', () => ready ? DEMO.usage() : { setup: { app: 'usage', title: 'Claude usage', ready: false, items: [{ id: 'signin', label: 'Claude Code signed in', why: 'Reads your plan usage.', ok: false, optional: false }] } });
+  p = await open(browser, T.cards.update.card);
+  await stub(p, 'update', () => ready ? DEMO.update() : { setup: { app: 'update', title: 'Hermes update', ready: false, items: [{ id: 'checkout', label: 'Hermes from a git checkout', why: 'Updates are pulled with git.', ok: false, optional: false }] } });
   await go(p, 1100);
   const before = await p.evaluate(() => ({ su: !!document.querySelector('.g-su'), blocked: G.blocked }));
   ready = true; await p.dispatchEvent('.g-card', 'pointerdown'); await p.waitForTimeout(2600);
@@ -352,12 +355,12 @@ async function setupFaces(browser) {
   // a card whose app was switched off says so (and where to switch it back on)
   const op = [];
   for (const [width, dark] of VIEWS) {
-    p = await open(browser, T.cards.usage.card, { width, dark, hermes: true });
-    await stub(p, 'usage', () => ({ off: { app: 'usage', title: 'Claude usage' } }));
+    p = await open(browser, T.cards.update.card, { width, dark, hermes: true });
+    await stub(p, 'update', () => ({ off: { app: 'update', title: 'Hermes update' } }));
     await go(p, 1100);
     const r = await p.evaluate(() => ({ h: (document.querySelector('.g-su-h') || {}).textContent, btn: (document.querySelector('.g-su [data-say]') || {}).textContent, body: [...document.querySelector('.g-front .g-card').children].filter(e => e.offsetParent !== null).length }));
     if (!(r.h === 'This card is switched off' && r.btn === 'Open Cards' && r.body === 2)) op.push(`off face ${vtag(width, dark)}: ${JSON.stringify(r)}`);
-    await measure(p, `off face ${vtag(width, dark)}`, op, `off-usage-${vtag(width, dark)}`);
+    await measure(p, `off face ${vtag(width, dark)}`, op, `off-update-${vtag(width, dark)}`);
     if (width === 375 && !dark) { await p.click('.g-su [data-say]'); await p.waitForTimeout(200); if ((await p.evaluate(() => window.__sent || []))[0] !== 'show the cards card') op.push('off face: Open Cards should ask for the cards card'); }
     await p.context().close();
   }
@@ -376,14 +379,22 @@ async function store(browser) {
     const r = await p.evaluate(() => ({ secs: [...document.querySelectorAll('.sec')].map(s => ({ t: s.querySelector('.sh b').textContent, n: s.querySelectorAll('.it').length, sw: s.querySelectorAll('.g-sw').length, lock: s.querySelectorAll('.lock').length })),
       rows: [...document.querySelectorAll('.it')].map(e => ({ t: e.querySelector('.t1 b').textContent, blurb: e.querySelector('.t2').textContent, st: e.querySelector('.st').textContent })), text: document.querySelector('.g-front').textContent, cnt: document.getElementById('cnt').textContent }));
     const [core, rec, ext] = r.secs;
-    if (!(r.secs.length === 3 && core.t === 'Core' && core.n === 5 && core.sw === 0 && core.lock === 5 && rec.t === 'Recommended' && rec.n === 5 && rec.sw === 5 && ext.t === 'Extras' && ext.n === 5 && ext.sw === 5)) problems.push(`store ${vtag(width, dark)}: tiers wrong ${JSON.stringify(r.secs)}`);
+    if (!(r.secs.length === 3 && core.t === 'Core' && core.n === 4 && core.sw === 0 && core.lock === 4 && rec.t === 'Recommended' && rec.n === 5 && rec.sw === 5 && ext.t === 'Extras' && ext.n === 4 && ext.sw === 4)) problems.push(`store ${vtag(width, dark)}: tiers wrong ${JSON.stringify(r.secs)}`);
+    // Calls is core but hidden until set up: no row, no "Needs setup" badge, not counted; one quiet line with a Set up button
+    const q = await p.evaluate(() => ({ line: (document.querySelector('#quiet .ql span') || {}).textContent, btn: (document.querySelector('#quiet [data-qopen=calls]') || {}).textContent, row: !!document.querySelector('.it[data-k=calls]'), open: !!document.querySelector('#quiet .qmore') }));
+    if (!(q.line === 'Calls: phone calls on your behalf (needs Twilio + ElevenLabs)' && q.btn === 'Set up' && !q.row && !q.open && !/usage/i.test(r.text) && /^9 of 13 cards on · 1 needs setup$/.test(r.cnt))) problems.push(`store ${vtag(width, dark)}: Calls hidden state wrong ${JSON.stringify(q)} cnt=${r.cnt}`);
     if (!r.rows.every(x => x.t && x.blurb && /^(Ready|Needs setup|Off)$/.test(x.st))) problems.push(`store ${vtag(width, dark)}: every card needs a title, a one-line description and a status ${JSON.stringify(r.rows).slice(0, 300)}`);
     if (/takeover/i.test(r.text)) problems.push('store: takeover must never be listed');
     await measure(p, `store ${vtag(width, dark)}`, problems, `store-${vtag(width, dark)}`);
-    await p.click('[data-row=calls]'); await p.waitForTimeout(300);
-    const ex = await p.evaluate(() => ({ items: document.querySelectorAll('.it[data-k=calls] .g-su-it').length, crosses: document.querySelectorAll('.it[data-k=calls] .g-su-it.no').length, btn: !!document.querySelector('[data-su=calls]') }));
-    if (!(ex.items >= 4 && ex.crosses >= 4 && ex.btn)) problems.push(`store ${vtag(width, dark)}: an opened row shows the checklist and the setup button ${JSON.stringify(ex)}`);
+    await p.click('[data-row=email]'); await p.waitForTimeout(300);
+    const ex = await p.evaluate(() => ({ items: document.querySelectorAll('.it[data-k=email] .g-su-it').length, crosses: document.querySelectorAll('.it[data-k=email] .g-su-it.no').length, btn: !!document.querySelector('[data-su=email]') }));
+    if (!(ex.items >= 2 && ex.crosses >= 2 && ex.btn)) problems.push(`store ${vtag(width, dark)}: an opened row shows the checklist and the setup button ${JSON.stringify(ex)}`);
     await measure(p, `store open ${vtag(width, dark)}`, problems, `store-open-${vtag(width, dark)}`);
+    // the Calls Set up face: its line opens the checklist (a cross and a reason per requirement) and the guided-setup button
+    await p.click('[data-row=email]'); await p.click('[data-qopen=calls]'); await p.waitForTimeout(300);
+    const cs = await p.evaluate(() => ({ items: document.querySelectorAll('#quiet .g-su-it').length, crosses: document.querySelectorAll('#quiet .g-su-it.no').length, opt: document.querySelectorAll('#quiet .g-su-it.opt').length, btn: (document.querySelector('#quiet [data-su=calls]') || {}).textContent, close: document.querySelector('#quiet [data-qopen=calls]').textContent }));
+    if (!(cs.items === 5 && cs.crosses === 4 && cs.opt === 1 && cs.btn === 'Set this up with Hermes' && cs.close === 'Close')) problems.push(`store ${vtag(width, dark)}: the Calls Set up face is wrong ${JSON.stringify(cs)}`);
+    await measure(p, `calls set up ${vtag(width, dark)}`, problems, `calls-setup-${vtag(width, dark)}`);
     if (width === 375 && !dark) {
       await p.click('[data-su=calls]'); await p.waitForTimeout(250);
       const s = await p.evaluate(() => ({ sent: window.__sent || [], opts: window.__opts || [] }));
@@ -391,7 +402,7 @@ async function store(browser) {
     }
     await p.context().close();
   }
-  ok(problems.length === 0, 'store: Core / Recommended / Extras with a description, status and toggle per card; core is locked, takeover is absent; 375/960, light/dark', '\n   ' + problems.slice(0, 10).join('\n   '));
+  ok(problems.length === 0, 'store: Core / Recommended / Extras with a description, status and toggle per card; core is locked, takeover is absent, Calls is one quiet line until set up; 375/960, light/dark', '\n   ' + problems.slice(0, 10).join('\n   '));
 
   const p = await open(browser, T.store.card, { hermes: true }); await go(p, 1500);
   const was = (await listed()).deploys.enabled;
@@ -418,14 +429,15 @@ async function callFaces(browser) {
     await stub(p, T.cards.calls.id, () => FIX.calls.faces[face](now()));
     await go(p, 1500);
     const tag = `calls ${face} ${vtag(width, dark)}`;
-    const text = await p.evaluate(() => { const c = document.querySelector('.g-front .g-card'); return { t: c.innerText, btns: [...c.querySelectorAll('button')].filter(b => b.offsetParent !== null).map(b => b.textContent.trim()), inputs: [...c.querySelectorAll('textarea,input')].filter(b => b.offsetParent !== null).length, su: !!document.querySelector('.g-su') }; });
+    const text = await p.evaluate(() => { const c = document.querySelector('.g-front .g-card'); return { t: c.innerText, btns: [...c.querySelectorAll('button')].filter(b => b.offsetParent !== null).map(b => b.textContent.trim()), inputs: [...c.querySelectorAll('textarea,input')].filter(b => b.offsetParent !== null).length, disc: (document.getElementById('disclosure') || {}).textContent, opening: (document.getElementById('opening') || {}).value, su: !!document.querySelector('.g-su') }; });
     seen[face] = text;
     if (text.su) problems.push(`${tag}: the Set up face is showing over stubbed content`);
     await measure(p, tag, problems, `calls-${face}-${vtag(width, dark)}`);
     await p.context().close();
   }
   const a = seen.approval, l = seen.live, s = seen.summary;
-  ok(a.btns.includes('Dial') && a.btns.includes('Cancel') && a.inputs >= 1 && /AI assistant calling on behalf of/.test(a.t) && !a.btns.includes('Hang up'), 'calls: the approval face has an editable brief, the fixed AI disclosure, Dial and Cancel', JSON.stringify(a).slice(0, 400));
+  ok(a.btns.includes('Dial') && a.btns.includes('Cancel') && a.inputs >= 2 && /AI assistant calling on behalf of/.test(a.t) && !a.btns.includes('Hang up'), 'calls: the approval face has the fixed AI disclosure, an editable opening line, an editable brief, Dial and Cancel', JSON.stringify(a).slice(0, 400));
+  ok(a.disc === '“Hello, this is an AI assistant calling on behalf of Sam Carter.”' && a.opening === 'I am calling to book an appointment.', 'calls: the disclosure box holds only the fixed sentence; the agent\'s opening text is in its own editable field', JSON.stringify([a.disc, a.opening]));
   ok(l.btns.includes('Hang up') && l.btns.some(b => /Take over/.test(b)) && !l.btns.includes('Dial') && l.inputs >= 1, 'calls: the live face has the transcript, a question with options, "tell the agent", Take over and Hang up', JSON.stringify(l).slice(0, 500));
   ok(!s.btns.includes('Hang up') && !s.btns.includes('Dial') && s.t.length > 40, 'calls: the summary face shows the outcome and no call controls', JSON.stringify(s).slice(0, 400));
   ok(problems.length === 0, 'calls: approval, live and summary faces at 375/960, light/dark: no overflow, inputs >= 16px, no page errors', '\n   ' + problems.slice(0, 10).join('\n   '));
@@ -439,6 +451,36 @@ async function callFaces(browser) {
     await p.context().close();
   }
   ok(fp.length === 0, `faces: ${n} more views (pending approvals, running, failed) of the new cards: no overflow, no page errors`, '\n   ' + fp.slice(0, 10).join('\n   '));
+}
+
+// The sensitive-setup confirm face: Hermes proposed a value that steers a call; only a tap here applies it.
+async function confirmFace(browser) {
+  const admin = async (pth, body) => (await fetch(T.store.url + pth, { method: body ? 'POST' : 'GET', headers: { 'X-Admin-Key': T.admin, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }));
+  const calls = async () => (await (await admin('/api/cards')).json()).cards.find(c => c.name === 'calls');
+  const problems = [];
+  let r = await (await admin('/api/setup/calls', { values: { owner_number: '+15550100' } })).json();
+  ok(JSON.stringify(r.needs_confirm) === '["owner_number"]' && (await calls()).confirm.items[0].new === '+15550100', 'confirm: the agent can only propose a sensitive value', JSON.stringify(r.needs_confirm));
+  let p = await open(browser, T.store.card, { hermes: true }); await go(p, 1500);
+  await p.click('#quiet [data-cf="1"]'); await p.waitForTimeout(1500);       // the first value is set by the user's tap
+  ok((await calls()).confirm === null && !(await p.$('.g-cf')), 'confirm: a tap on Confirm applies it and the face goes away');
+  await p.context().close();
+  // now it is "re-pointed": old value next to the new one, at every size
+  await admin('/api/setup/calls', { values: { owner_number: '+15550999', agent_id: 'agent_9f2c41d7' } });
+  for (const [width, dark] of VIEWS) {
+    p = await open(browser, T.store.card, { width, dark, hermes: true }); await go(p, 1500);
+    const f = await p.evaluate(() => { const c = document.querySelector('#quiet .g-cf'); return c && { h: c.querySelector('.g-cf-h').textContent, rows: [...c.querySelectorAll('.g-cf-it')].map(e => [e.querySelector('b').textContent, e.querySelector('.old').textContent, e.querySelector('.new').textContent]),
+      btns: [...c.querySelectorAll('button')].map(b => b.textContent), strike: getComputedStyle(c.querySelector('.old')).textDecorationLine }; });
+    if (!(f && f.h === 'Confirm this change' && f.rows.length === 2 && f.rows.some(x => x[1] === '+15550100' && x[2] === '+15550999') && f.rows.some(x => x[1] === 'not set' && x[2] === 'agent_9f2c41d7')
+      && f.btns.join('|') === 'Reject|Confirm change' && f.strike === 'line-through')) problems.push(`confirm ${vtag(width, dark)}: ${JSON.stringify(f)}`);
+    await measure(p, `confirm face ${vtag(width, dark)}`, problems, `confirm-${vtag(width, dark)}`);
+    await p.context().close();
+  }
+  ok(problems.length === 0, 'confirm: the face shows each old value next to the new one, with Reject and Confirm, at 375/960, light/dark', '\n   ' + problems.join('\n   '));
+  p = await open(browser, T.store.card, { hermes: true }); await go(p, 1500);
+  await p.click('#quiet [data-cf="0"]'); await p.waitForTimeout(1500);
+  r = await (await admin('/api/setup/calls', {})).json();
+  ok((await calls()).confirm === null && r.requires.find(x => x.id === 'owner_number').ok && !r.requires.find(x => x.id === 'agent').ok, 'confirm: Reject drops the change and the old value stays');
+  await p.context().close();
 }
 
 async function settings(browser) {
@@ -539,13 +581,49 @@ async function foldAway(browser) {
   const m = await d.evaluate(() => ({ sw: document.scrollingElement.scrollWidth, cw: document.scrollingElement.clientWidth, h: document.body.getBoundingClientRect().height }));
   ok(m.sw <= m.cw && m.h < 90, 'fold: the folded card is a ~60px strip with no overflow at 375px', JSON.stringify(m));
   await d.context().close();
+
+  // per-post identity: the copy that was superseded (T.old.card, an older posting of Today) starts folded from its own file
+  const o = await open(browser, T.old.card, { clock: true });
+  const urls = []; o.on('request', q => { if (new URL(q.url()).pathname.startsWith('/k/')) urls.push(q.url()); });
+  await go(o, 300); await advance(o, 120);
+  const of = await o.evaluate(() => ({ folded: G.folded, post: G.card.post, baked: G.card.folded === true }));
+  ok(of.folded && of.baked && urls.length === 0, 'post: a superseded copy starts folded from its file and makes no request at all', JSON.stringify(of) + ' requests=' + urls.length);
+  await o.click('.g-front .g-htitle'); await advance(o, 4);
+  ok(urls.length >= 1 && urls.every(u => u.includes('post=' + of.post)) && await o.evaluate(() => !G.folded), 'post: tapped, it opens and polls as the posting it is', urls[0]);
+  await advance(o, 200);
+  ok(await o.evaluate(() => G.folded), 'post: and folds again when left alone (the hub keeps answering "retired" to an older posting)');
+  await o.context().close();
+  // the newest copy: its first request is a jittered peek that carries its post id
+  const n1 = await open(browser, T.cards.today.card, { clock: true });
+  const first = []; n1.on('request', q => { const u = new URL(q.url()); if (u.pathname === '/k/today') first.push(u.search); });
+  await n1.goto('file://' + n1.file); await sleep(250);
+  const before = first.length;
+  await advance(n1, 1);
+  ok(before === 0 && first.length === 1 && /peek=1/.test(first[0]) && /post=[0-9a-f]{6}/.test(first[0]), 'post: the first poll waits a jittered moment, then is one cheap peek with the post id', `${before} then ${first.length}: ${first[0]}`);
+  await advance(n1, 4);
+  ok(first.length >= 2 && !/peek=1/.test(first[1]) && await n1.evaluate(() => !G.folded && G.status === 'live'), 'post: the newest copy is live and polls normally after the peek');
+  await n1.context().close();
+
+  // idle floors back off, and stop once the chat has moved on (an unused vault form waiting for its secret)
+  const v = await open(browser, T.cards.vault.card, { clock: true });
+  let after = 0;
+  await stub(v, T.cards.vault.id, () => ({ ...DEMO.vault(), top: { msgs_after: after, retired: false } }));
+  await go(v, 300); await advance(v, 200);
+  const w1 = await count(v, () => advance(v, 300)), w2 = await count(v, () => advance(v, 600));
+  ok(w1 >= 8 && w1 <= 12 && w2 >= 5 && w2 < w1, 'floor: a card waiting on the user keeps a slow look that backs off (30s, then 60s, 120s ...)', `${w1} polls in 5 min, then ${w2} in the next 10`);
+  after = 1; await advance(v, 500);
+  const w3 = await count(v, () => advance(v, 900));
+  ok(w3 === 0, 'floor: it stops altogether once the chat has moved on (0 requests in 15 min)', w3 + ' polls');
+  await v.dispatchEvent('.g-card', 'pointerdown');
+  ok(await count(v, () => advance(v, 6)) >= 2, 'floor: a touch still wakes it at once');
+  await v.context().close();
 }
 
 (async () => {
   const browser = await chromium.launch({ executablePath: T.chromium });
   const only = process.argv[2];
   try {
-    for (const [name, fn] of [['governor', governor], ['fold', foldAway], ['xss', xss], ['layout', layout], ['settings', settings], ['setup', setupFaces], ['store', store], ['calls', callFaces]]) if (!only || only === name) await fn(browser);
+    for (const [name, fn] of [['governor', governor], ['fold', foldAway], ['xss', xss], ['layout', layout], ['settings', settings], ['setup', setupFaces], ['store', store], ['confirm', confirmFace], ['calls', callFaces]]) if (!only || only === name) await fn(browser);
   } catch (e) { failed++; console.log('FAIL (crashed) ' + (e.stack || e)); }
   await browser.close();
   console.log(`\n${failed ? failed + ' FAILED, ' : ''}${passed} passed`);

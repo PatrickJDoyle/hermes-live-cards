@@ -145,8 +145,9 @@ class TestTodayCalendarFeed(unittest.TestCase):
     def tearDown(self):
         self.site.close()
 
-    def hub(self, allow=True, link=None):
-        return Hub(cfg={"secrets": {FEED_ORIGIN: {"identifier": "", "password": link or self.link}}, **({"today": {"allow_http_feed": True}} if allow else {})})
+    def hub(self, allow=True, link=None, private=True):
+        # the stub feed is plain http on 127.0.0.1: both are refused unless config.json says otherwise
+        return Hub(cfg={"secrets": {FEED_ORIGIN: {"identifier": "", "password": link or self.link}}, **({"today": {"allow_http_feed": True, **({"allow_private": True} if private else {})}} if allow else {})})
 
     def test_feed_events_show_including_repeating_ones(self):
         h = self.hub()
@@ -181,6 +182,13 @@ class TestTodayCalendarFeed(unittest.TestCase):
         try:
             err = wait_for(lambda: (h.poll("today")["state"]["calendar"] or {}).get("error"))
             self.assertIn("https://", err); self.assertEqual(self.site.calls, [], "never fetched")
+        finally:
+            h.close()
+        h = self.hub(private=False)    # a link to this machine or the local network is refused, also never fetched
+        try:
+            err = wait_for(lambda: (h.poll("today")["state"]["calendar"] or {}).get("error"))
+            self.assertIn("private network", err); self.assertNotIn("SECRETTOKEN", err); self.assertNotIn("127.0.0.1", err)
+            self.assertEqual(self.site.calls, [], "never fetched")
         finally:
             h.close()
         self.status, self.feed = 200, "<html>Sign in</html>"

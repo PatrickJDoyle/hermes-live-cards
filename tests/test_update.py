@@ -99,7 +99,7 @@ class TestUpdate(unittest.TestCase):
         self.assertIn(f"Roll back returns the checkout to {self.first[:7]}", p["detail"], "with the rollback plan")
         self.assertIn("2 changes", p["title"])
         self.assertEqual(self.ran(), [], "staging runs nothing")
-        self.assertTrue(any(i["owner_cid"] == "update" and not i["low_risk"] for i in self.hub.poll("inbox")["state"]["items"]))
+        self.assertTrue(any(i["id"].startswith("update:") and not i["low_risk"] for i in self.hub.poll("inbox")["state"]["items"]))
         self.assertEqual(self.hub.admin("/k/update/act/approve", {"id": p["id"]})[0], 403, "the admin key alone can't approve")
         self.assertEqual(self.hub.admin("/api/act/update", {"action": "update"})[0], 403, "the agent can't stage an update")
         self.assertEqual(self.hub.act("update", "approve", {"id": p["id"], "dry_run": True}), (200, "dry_run ok"))

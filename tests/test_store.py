@@ -12,7 +12,7 @@ from harness import ADMIN, REPO, Hub, StubHermes, http, token, wait_for  # noqa:
 
 CORE = {"job", "inbox", "vault", "calls", "cards"}
 RECOMMENDED = {"today", "routines", "library", "draft", "email"}
-EXTRAS = {"prices", "deploys", "health", "update", "usage"}
+EXTRAS = {"prices", "deploys", "health", "update"}
 
 # A throwaway card app that needs things: one required requirement (a flag file), one optional with a section,
 # a guided-setup value, a tap-only action, an agent action and a hook.
@@ -160,11 +160,11 @@ class TestTiersAndStore(unittest.TestCase):
 
     def test_only_the_store_card_can_toggle(self):
         cid = self.hub.admin("/api/new", {"title": "x"})[1]["id"]
-        self.hub.act(cid, "toggle", {"app": "usage", "on": True})        # a job card's "toggle" is just a custom event
-        self.assertFalse(self.cards()["usage"]["enabled"])
-        self.assertEqual(self.hub.card(cid, "/k/cards/act/toggle", {"app": "usage", "on": True})[0], 403, "another card's token")
-        self.assertEqual(self.hub.anon("/k/cards/act/toggle", {"app": "usage", "on": True})[0], 403)
-        self.assertEqual(self.hub.card(cid, "/api/cards", {"app": "usage", "on": True})[0], 403)
+        self.hub.act(cid, "toggle", {"app": "update", "on": True})        # a job card's "toggle" is just a custom event
+        self.assertFalse(self.cards()["update"]["enabled"])
+        self.assertEqual(self.hub.card(cid, "/k/cards/act/toggle", {"app": "update", "on": True})[0], 403, "another card's token")
+        self.assertEqual(self.hub.anon("/k/cards/act/toggle", {"app": "update", "on": True})[0], 403)
+        self.assertEqual(self.hub.card(cid, "/api/cards", {"app": "update", "on": True})[0], 403)
 
     def test_admin_listing_carries_the_how_and_settable_values(self):
         cards = {c["name"]: c for c in self.hub.admin("/api/cards")[1]["cards"]}
@@ -261,13 +261,18 @@ class TestSetUpFace(unittest.TestCase):
         self.assertEqual(self.hub.anon("/hook/needy/ok-token")[0], 403, "POST only")
 
     def test_every_shipped_card_with_requirements_shows_set_up_on_a_bare_install(self):
-        h = Hub(apps={"prices": True, "deploys": True, "health": True, "update": True, "usage": True})
+        h = Hub(apps={"prices": True, "deploys": True, "health": True, "update": True})
         try:
             cards = {c["name"]: c for c in h.admin("/api/cards")[1]["cards"]}
             needing = sorted(n for n, c in cards.items() if any(not r["optional"] for r in c["requires"]))
-            self.assertEqual(needing, ["calls", "deploys", "email", "update", "usage"], "cards with a required requirement")
-            opened = {"calls": h.admin("/x/calls/new", {"to": "+15550100", "name": "Main Street Dental", "brief": "Book a check-up."})}
-            for n in ("deploys", "email", "update", "usage"):
+            self.assertEqual(needing, ["calls", "deploys", "email", "update"], "cards with a required requirement")
+            self.assertNotIn("usage", cards, "the Claude usage card was cut in 1.1.1")
+            # Calls is core but hidden until it is set up: no card is made for it, so it can't nag in the chat
+            st, d = h.admin("/x/calls/new", {"to": "+15550100", "name": "Main Street Dental", "brief": "Book a check-up."})
+            self.assertEqual(st, 409, d); self.assertTrue(d["setup_needed"]); self.assertNotIn("card", d)
+            self.assertFalse(any(m.name.startswith("call_") for m in (h.state / "cards").iterdir()), "no call card on disk")
+            opened = {}
+            for n in ("deploys", "email", "update"):
                 opened[n] = h.admin(f"/x/{n}/open", {})
             for n, (st, d) in opened.items():
                 self.assertEqual(st, 200, f"{n}: opening a card that isn't set up must not fail ({d})")

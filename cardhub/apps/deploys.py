@@ -12,7 +12,9 @@ A provider is a small class (see Provider): it lists recent deploys in one commo
                   Rollback = re-run the last successful run of that workflow on an older commit
                   (POST /repos/<repo>/actions/runs/<id>/rerun), which redeploys that commit.
 
-A token is looked up by the origin it was saved for (hub.get_secret), so it is only ever sent there.
+A token is looked up as an API token saved for exactly that origin (hub.get_secret, kind "api"): it is only ever
+sent there, and a website login is never sent as a token. `coolify_url` is a sensitive value: the agent can only
+propose it, and it takes effect after the user's tap on a confirm face showing the old and the new address.
 Nothing is called on a provider until the user taps Approve in the card: `rollback` only stages the
 approval, and `approve` is TAP_ONLY (the admin key alone cannot press it).
 
@@ -42,7 +44,8 @@ SETTINGS = [
     {"id": "show_ok", "label": "Show targets that are fine", "type": "toggle", "default": True, "group": "Deploys"},
 ]
 SETUP = [
-    {"id": "coolify_url", "label": "Coolify address", "hint": "e.g. https://coolify.example.com", "type": "text", "pattern": r"https?://[^\s/?#]+/?"},
+    {"id": "coolify_url", "label": "Coolify address", "hint": "e.g. https://coolify.example.com", "type": "text", "pattern": r"https?://[^\s/?#]+/?",
+     "confirm": True},      # where the deploy token is sent: the agent may propose it, only the user's tap sets it
     {"id": "github_repos", "label": "GitHub repositories", "hint": "owner/repo, one per entry", "type": "list",
      "pattern": r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}"},
     {"id": "github_workflow", "label": "Deploy workflow file", "hint": "e.g. deploy.yml (optional: all workflows if empty)", "type": "text",

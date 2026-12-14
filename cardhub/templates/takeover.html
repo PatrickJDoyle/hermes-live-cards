@@ -109,5 +109,5 @@ function render(){if(!S)return;const live=S.phase==='live';
  if(G.patch($('bseg'),bl.map(x=>'<button type=button class="'+(x.id===S.browser?'on':'')+'" data-b="'+esc(x.id)+'">'+esc(x.label)+'</button>').join('')))G.seg($('bseg'));
  G.patch($('tabs'),(S.tabs||[]).map(t=>'<button type=button class="g-chip'+(t.id===S.target?' on':'')+'" data-k="'+esc(t.id)+'" data-tab="'+esc(t.id)+'">'+esc(t.host||t.title)+'</button>').join(''));
  if(live)frameLoop()}
-G.live({interval:4000,onData(d,st){if(st){S=st;render()}},done:(d,st)=>!!st&&st.phase!=='live',floor:()=>!!S&&S.phase==='live'});
+G.live({interval:4000,onData(d,st){if(st){S=st;render()}},done:(d,st)=>!!st&&st.phase!=='live',floor:()=>!!S&&S.phase==='live'&&'work'});
 </script></body></html>

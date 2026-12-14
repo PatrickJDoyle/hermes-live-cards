@@ -63,5 +63,5 @@ function render(){if(!S)return;const T=S.targets||[];
  const r=S.last;$('res').classList.toggle('hide',!r);if(r){$('res').textContent=r.text;$('res').classList.toggle('bad',r.ok===false)}}
 G.onSettings(render);
 G.every(30000,render);
-G.live({interval:2500,onData(d,st){if(st){S=st;render()}},floor:()=>!!S&&(S.running>0||!!S.pending||S.working)});
+G.live({interval:2500,onData(d,st){if(st){S=st;render()}},floor:()=>!S?false:(S.running>0||S.working)?'work':!!S.pending});
 </script></body></html>

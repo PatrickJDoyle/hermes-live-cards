@@ -387,15 +387,18 @@ class TestRunsAuthority(Base):
         self.api.finish(rid_live)
         self.assertTrue(wait_for(lambda: self.hub.poll(live)["phase"] == "done"))
 
-    def test_run_card_appears_in_inbox_and_inbox_can_press_only_with_owner_token(self):
+    def test_run_card_appears_in_inbox_and_the_inbox_never_gets_its_token(self):
         cid, rid = self.start_run()
         self.api.send(rid, "approval.request", prompt_id="p-1", execution_generation=1, description="send it?", choices=["once", "deny"])
         wait_for(lambda: self.hub.poll(cid).get("approval"))
         self.hub.admin("/x/inbox/open", {})
-        it = next(i for i in self.hub.poll("inbox")["state"]["items"] if i["owner_cid"] == cid)
-        self.assertEqual(it["tok"], token(cid))
+        st, raw, _ = self.hub.card("inbox", "/k/inbox?post=" + self.hub.post("inbox"), raw=True)
+        self.assertNotIn(token(cid).encode(), raw, "the inbox state must never carry another card's token")
+        it = next(i for i in json.loads(raw)["state"]["items"] if i["id"] == "generic:" + cid)
+        self.assertNotIn("tok", it); self.assertNotIn("owner_cid", it)
         self.assertEqual(self.hub.card("inbox", f"/k/{cid}/act/approval", {"choice": "once"}, tok=token("inbox"))[0], 403)
-        self.assertEqual(self.hub.card(cid, f"/k/{cid}/act/approval", {"choice": "once"}, tok=it["tok"])[0], 200)
+        self.assertEqual(self.hub.admin(f"/k/{cid}/act/approval", {"choice": "once"})[0], 403, "the admin key alone can't approve a job")
+        self.assertEqual(self.hub.act(cid, "approval", {"choice": "once"})[0], 200, "a tap in the job card itself")
         self.api.finish(rid)
 
 
@@ -483,14 +486,14 @@ class TestDraftVaultInbox(Base):
         s = self.hub.poll(did)["state"]
         self.assertEqual(s["attachments"], [{"name": "report.pdf"}], "the card sees names, never paths")
         self.hub.admin("/x/inbox/open", {})
-        self.assertTrue(any(i["owner_cid"] == did for i in self.hub.poll("inbox")["state"]["items"]), "drafts awaiting Send are in the inbox")
+        self.assertTrue(any(i["id"] == "draft:" + did for i in self.hub.poll("inbox")["state"]["items"]), "drafts awaiting Send are in the inbox")
         self.assertEqual(self.hub.act(did, "save", {"body": "Edited"})[0], 200)
         self.assertEqual(self.hub.act(did, "send", {})[1], "approved")
         ev = self.hub.admin(f"/api/wait/{did}?since=0&timeout=1")[1]["events"]
         self.assertEqual(ev[-1]["payload"]["attachments"], ["/tmp/report.pdf"], "the agent gets the attachment paths to send")
         self.assertEqual(ev[-1]["payload"]["body"], "Edited")
         self.assertEqual(self.hub.act(did, "send", {})[0], 409)
-        self.assertFalse(any(i["owner_cid"] == did for i in self.hub.poll("inbox")["state"]["items"]))
+        self.assertFalse(any(i["id"] == "draft:" + did for i in self.hub.poll("inbox")["state"]["items"]))
 
     def test_vault_save_list_and_single_use(self):
         st, d = self.hub.admin("/x/vault/open", {"kind": "login", "origin": "https://example.com", "label": "Example"})

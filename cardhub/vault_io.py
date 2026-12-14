@@ -3,7 +3,7 @@
 HERMES_AGENT_DIR (the folder that contains the `agent` package) is put on sys.path.
 
   vault_io.py save      payload JSON on STDIN (never argv) -> {"ok", "handle", "label", "identifier"}
-  vault_io.py list      -> {"ok", "items": [{id, kind, label, origin, identifier, has_otp}]}   (metadata only)
+  vault_io.py list      -> {"ok", "items": [{id, kind, label, origin, origins, identifier, has_otp, created_at}]}   (metadata only)
   vault_io.py resolve   {"id": ...} on STDIN -> {"ok", "identifier", "password", "otp"} on STDOUT, read by the hub
                         over a pipe and typed into the browser server-side. Never logged, never sent to a card.
 
@@ -11,7 +11,9 @@ No vault module available -> {"ok": false, "error": ...}; nothing is saved or re
 
 save kinds:
   login   {kind, origin, label, identifier, password}
-  secret  {kind, origin, label, identifier?, password}   (API/bot tokens: stored as a login)
+  secret  {kind, origin, label, identifier?, password}   (API/bot tokens. Hermes' vault has no kind for them, so the
+          hub passes `origin` already rewritten to its reserved <name>.api-token.invalid address (hub.api_origin): the
+          item is a "login" no page can ever match, so no browser tool or takeover card can offer or fill it.)
   payment {kind, label(nick), name, num, mm, yy, cvc, pc?}
 """
 import json, os, re, sys
@@ -88,7 +90,8 @@ def listing():
     for m in VaultStore().list_items():
         items.append({"id": m.id, "kind": m.kind, "label": m.label, "origin": m.origin,
                       "origins": list(getattr(m, "allowed_origins", ()) or ()) or ([m.origin] if m.origin else []),
-                      "identifier": getattr(m, "identifier", None), "has_otp": bool(getattr(m, "has_otp", False))})
+                      "identifier": getattr(m, "identifier", None), "has_otp": bool(getattr(m, "has_otp", False)),
+                      "created_at": getattr(m, "created_at", None)})
     out({"ok": True, "items": items})
 
 

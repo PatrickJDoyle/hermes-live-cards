@@ -148,11 +148,14 @@ class TestPriceWatch(unittest.TestCase):
         self.assertEqual(h.act("prices", "approve_buy", {"dry_run": True})[1], "dry_run ok")
         s = h.poll("prices")["state"]
         self.assertIsNone(s["pending"]); self.assertIn("DRY RUN", s["note"]); self.assertEqual(len(api.runs), runs)
-        # the real tap, from the inbox, with the owner card's token
+        # the inbox shows it but can't buy: the real tap happens in the Price watch card itself
         h.act("prices", "buy", {"id": desk["id"]})
         it = [i for i in h.poll("inbox")["state"]["items"] if i["app"] == "prices"][0]
         ok = next(a for a in it["actions"] if a["action"] == "approve_buy")
-        st, t = h.card("prices", "/k/prices/act/approve_buy", ok["payload"], tok=it["tok"])
+        self.assertTrue(ok["tap"]); self.assertNotIn("tok", it); self.assertNotIn("payload", ok)
+        self.assertEqual(h.act("inbox", "press", {"item": it["id"], "i": it["actions"].index(ok), "action": "approve_buy"})[0], 403)
+        self.assertEqual(len(api.runs), runs, "nothing was bought from the inbox")
+        st, t = h.act("prices", "approve_buy", {"id": h.poll("prices")["state"]["pending"]["id"]})
         self.assertEqual((st, t), (200, "started"))
         self.assertEqual(len(api.runs), runs + 1)
         prompt = api.runs[api.last_run()]["input"]
@@ -186,7 +189,11 @@ class TestGuardsAndDefaults(unittest.TestCase):
             self.assertEqual(st, 200, d)
             self.assertIn("prices", h.anon("/health")[1]["apps"])
             self.assertEqual(h.admin("/x/prices/open", {})[0], 200)
-            for url in (shop.url + "/desk", "http://localhost:1/x", "http://169.254.169.254/latest", "http://10.0.0.5/p", "ftp://shop.example/p", "file:///etc/passwd"):
+            port = shop.url.rsplit(":", 1)[1]
+            odd = [f"http://{host}:{port}/desk" for host in ("2130706433", "0x7f000001", "0x7f.1", "017700000001", "127.1", "[::ffff:127.0.0.1]",
+                                                             "[::ffff:7f00:1]", "[::1]", "0", "LOCALHOST")]      # 127.0.0.1, spelled other ways
+            for url in [shop.url + "/desk", "http://localhost:1/x", "http://169.254.169.254/latest", "http://[fd00:ec2::254]/latest", "http://10.0.0.5/p",
+                        "http://100.64.0.9/p", "ftp://shop.example/p", "file:///etc/passwd"] + odd:
                 st, t = h.act("prices", "add", {"url": url})
                 self.assertEqual(st, 400, f"{url} -> {st} {t}")
             self.assertEqual(shop.site.calls, [], "a refused address is never fetched")

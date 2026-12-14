@@ -13,7 +13,7 @@ tailnet with `tailscale serve`.
 | | |
 |---|---|
 | `hub.py` | the service: card store, auth gate, `/v1/runs` bridge, settings, push policy, app loader |
-| `apps/` | one module per card. Core: `inbox`, `vault`, `calls`, `cards` (the store), `takeover` (off, server-side only). Recommended: `today`, `routines`, `library`, `draft`, `email`. Extras (off until switched on): `prices`, `deploys`, `health`, `update`, `usage` |
+| `apps/` | one module per card. Core: `inbox`, `vault`, `calls`, `cards` (the store), `takeover` (off, server-side only). Recommended: `today`, `routines`, `library`, `draft`, `email`. Extras (off until switched on): `prices`, `deploys`, `health`, `update` |
 | `voice/` | voice providers behind one small adapter interface (`twilio_elevenlabs`), used by the Calls card |
 | `ics.py` | calendar feed (ICS) parsing for Today |
 | `templates/` | one HTML card per app, `job.html`, and the shared layer `_glass.css` / `_glass.js` (header, settings face, governor) |

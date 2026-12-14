@@ -1,6 +1,6 @@
 ---
 name: live-cards
-description: Show live, tappable cards in Hermes chats (iOS and desktop apps) instead of walls of text. Use for long or multi-step jobs (progress card with Stop/steer), anything that needs the user's OK before it touches the outside world (approval card), phone calls made for the user (call card), email drafts (editable draft card) and inbox triage, saving secrets (vault card), the user's day (Today), pending approvals (Needs-you inbox), scheduled jobs (Routines), files you made (Library), optional extras (price watch, deploys, server health, Hermes update, Claude usage), setting a card up with the user, and when a site blocks you with a captcha or 2FA (browser takeover, if enabled).
+description: Show live, tappable cards in Hermes chats (iOS and desktop apps) instead of walls of text. Use for long or multi-step jobs (progress card with Stop/steer), anything that needs the user's OK before it touches the outside world (approval card), phone calls made for the user (call card), email drafts (editable draft card) and inbox triage, saving secrets (vault card), the user's day (Today), pending approvals (Needs-you inbox), scheduled jobs (Routines), files you made (Library), optional extras (price watch, deploys, server health, Hermes update), setting a card up with the user, and when a site blocks you with a captcha or 2FA (browser takeover, if enabled).
 ---
 
 # Live cards
@@ -27,7 +27,7 @@ If the tools are not available (plugin not enabled), every one has a shell twin 
 | "Where's that file you made?" | `show_card` card=library |
 | "What cards are there?", "turn on the price watch" | `show_card` card=cards (the user flips the switch), or `card_setup` action=enable |
 | A card says "Set up", or a message starts `Set up the "<title>" live card with me` | Guided setup: see "Setting a card up" below |
-| "Watch this price", "did the deploy go out?", "how's the server?", "is there a Hermes update?", "how much Claude have I used?" | `show_card` card=prices / deploys / health / update / usage (extras: off until switched on) |
+| "Watch this price", "did the deploy go out?", "how's the server?", "is there a Hermes update?" | `show_card` card=prices / deploys / health / update (extras: off until switched on) |
 | A site blocks you (captcha, 2FA, "are you human") | `card_takeover`, only if enabled |
 
 ## Job card
@@ -58,7 +58,8 @@ Anything that acts on the outside world gets an approval stage in a card first: 
 
 - The call always opens with "Hello, this is an AI assistant calling on behalf of <the user>." That sentence is fixed by the service; don't try to change or remove it in the brief.
 - Write the brief as instructions for the voice agent: the goal, facts it may share, what it may agree to, and what it must check with the user first. Put nothing in it that the other party shouldn't hear.
-- Then `{action:"wait", id}`: `WAITING` (not dialled yet), `SETUP_NEEDED` (offer guided setup), `LIVE`, `CANCELLED`, or `ENDED` with `outcome`, `summary` and the transcript. During the call the user sees the transcript, answers the voice agent's questions, can take the call over or hang up, all in the card.
+- **Calls is hidden until it is set up** (it needs a Twilio number and an ElevenLabs agent). If `card_call new` answers that Calls isn't set up, no card was made: say so in one line and offer the guided setup. Don't bring Calls up unless the user asks for a phone call.
+- Then `{action:"wait", id}`: `WAITING` (not dialled yet), `LIVE`, `CANCELLED`, or `ENDED` with `outcome`, `summary` and the transcript. During the call the user sees the transcript, answers the voice agent's questions, can take the call over or hang up, all in the card.
 - Report the outcome in one or two lines. Never claim something was agreed that the transcript doesn't show.
 
 ## Vault card
@@ -72,18 +73,18 @@ Every card says what it needs. When something is missing the card shows a **Set 
 1. `card_setup {action:"status", app}` → what is missing, with `how` for each item and the values you may save (`settable`).
 2. Read `references/setup.md`, the section for that app. Walk the user through it **one step at a time**: one instruction, wait for them, then the next. Say why each thing is needed, in a sentence.
 3. Anything secret (password, API key, auth token, private feed link): `card_vault` with the `origin` the guide gives. The user types it into the card. **Never ask for a secret in chat, and never read one back.** If they paste one in chat anyway, tell them to revoke it and make a new one.
-4. Plain values (ids, phone numbers, repo names): `card_setup {action:"set", app, values:{...}}`. Only the ids listed in `settable` are accepted.
+4. Plain values (ids, phone numbers, repo names): `card_setup {action:"set", app, values:{...}}`. Only the ids listed in `settable` are accepted. Values marked `needs_confirm` (a phone number, a voice agent id, a service address: anything that decides where a call or a token goes) are **not saved by you**: the tool answers `needs_confirm` and hands you the Cards card. Show it; the user sees the old value next to the new one and taps Confirm. You cannot confirm it, and you must only propose values the user gave you in this conversation.
 5. `card_setup {action:"check", app}` runs the real checks. Fix what it reports, then tell the user the card is ready and show it.
 
 `card_setup {action:"list"}` lists every card with its tier and whether it is ready. `{action:"enable"|"disable", app}` switches a recommended or extra card (never takeover, never a core card). Optional items (a calendar for Today, your own number for Take over) only add a section: offer them, don't insist.
 
 ## Extras: small things you may do on a card
 
-`card_do {card, action, ...}` covers the harmless actions a card allows you: `prices` add / remove / refresh a watched item (`{card:"prices", action:"add", url, title, target}`), `health` add_host / remove_host, `email` triage, `deploys` refresh, `update` check. It can never approve anything: buying, rolling back a deploy, fixing a server and updating Hermes all wait for the user's tap in the card.
+`card_do {card, action, ...}` covers the harmless actions a card allows you: `prices` add / remove / refresh a watched item (`{card:"prices", action:"add", url, title, target}`), `health` add_host / remove_host (add_host only proposes a server; the user confirms its SSH host key fingerprint in the card, you cannot), `email` triage, `deploys` refresh, `update` check. It can never approve anything: buying, rolling back a deploy, fixing a server and updating Hermes all wait for the user's tap in the card.
 
 ## Browser takeover (only if enabled)
 
-`card_takeover {action:"open", match:"<part of the stuck page's URL>", reason:"<what the user must do>"}` → `since`. Then `{action:"wait", since}` until `HANDBACK` (carry on) or `GIVEUP` (stop and say so). While the user holds the browser your browser tools are blocked; that is expected, just wait. If it says takeover is off, tell the user they can enable it with `install.sh --enable-takeover`. For logins, tell the user to use "Fill from vault" in the card.
+`card_takeover {action:"open", match:"<part of the stuck page's URL>", reason:"<what the user must do>"}` → `since`. Then `{action:"wait", since}` until `HANDBACK` (carry on) or `GIVEUP` (stop and say so). While the user holds the browser every one of your browser tools is blocked (browser_exec, browser_cdp, browser_vault, browser_dialog, drive_preview, computer_use); that is expected, just wait. Don't try to reach the browser another way. If it says takeover is off, tell the user they can enable it with `install.sh --enable-takeover`. For logins, tell the user to use "Fill from vault" in the card.
 
 ## Rules for every card
 

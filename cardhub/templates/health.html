@@ -21,6 +21,7 @@
 .bad{font-size:12.5px;color:var(--red);font-weight:600;margin-top:7px;overflow-wrap:anywhere}
 .fx{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px}
 .fx .g-btn{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.fp{display:block;font:600 11.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;margin-top:5px;overflow-wrap:anywhere;user-select:all;-webkit-user-select:all}
 .add{display:flex;gap:6px;margin-top:12px}
 .add input{flex:1;min-width:0}
 .res{margin-top:10px;padding:10px 12px;font-size:12.5px;line-height:1.4;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -46,14 +47,27 @@ G.on('click','[data-a]',el=>{const a=el.dataset.a,d=el.dataset;
  if(a==='refresh')go('refresh');
  else if(a==='add')add();
  else if(a==='rm')go('remove_host',{host:d.host});
+ else if(a==='rescan')go('rescan',{host:d.host});
+ else if(a==='trust')go('trust_host',{host:d.host,id:d.id});
  else if(a==='fix')go('fix',{machine:d.machine,fix:d.fix,arg:d.arg});
  else if(a==='approve')go('approve',{id:d.id});
  else if(a==='cancel')go('cancel')});
 G.on('keydown','#host',(el,e)=>{if(e.key==='Enter'){e.preventDefault();add()}});
 function meter(n,pct,level){const p=Math.max(0,Math.min(100,+pct||0));
  return '<div class=m><span class=n>'+esc(n)+'</span><div class="g-bar '+lv(level)+'"><i style="width:'+p+'%"></i></div><span class=p>'+p+'%</span></div>'}
+const fpl=a=>(a||[]).map(k=>'<code class=fp>'+esc(k&&k.fp?k.type+' '+k.fp:k)+'</code>').join('');
+// A host whose key the user hasn't said yes to (or whose key changed): the fingerprint is the whole face. Nothing was sent to it.
+function trust(m){const was=(m.was||[]).length,ch=m.state==='changed'||was,again='<button type=button class="g-btn sm ghost" data-a=rescan data-host="'+esc(m.id)+'">Check again</button>';
+ if(m.checking)return '<div class=meta>Trusted. Checking…</div>';
+ let h=m.state==='changed'?'<div class=bad>'+esc(m.error)+'</div>':was?'<div class=bad>This is not the key this host had when you trusted it before.</div>':'';
+ if(was)h+='<div class=meta>The key you trusted:</div>'+fpl(m.was);
+ if(!(m.fps||[]).length)return h+(m.state==='changed'?'':m.error?'<div class=bad>'+esc(m.error)+'</div>':'<div class=meta>Reading this host’s key…</div>')+'<div class=fx>'+again+'</div>';
+ return h+'<div class=meta>'+(ch?'The key it offers now:':'Not contacted yet. First check this is really your server. Its host key fingerprint:')+'</div>'+fpl(m.fps)+
+  '<div class=meta>Compare with what the server itself prints for <b>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</b> (or its ecdsa / rsa key). Trust it only if one matches exactly.</div>'+
+  '<div class=fx>'+again+'<button type=button class="g-btn sm orange" data-a=trust data-host="'+esc(m.id)+'" data-id="'+esc(m.tid)+'">'+(ch?'Trust the new key':'Trust this key')+'</button></div>'}
 function machine(m,local){let h='<div class=mc data-k="'+esc(m.id)+'"><div class=mh><i class="lv '+lv(m.level)+'"></i><b>'+esc(m.name)+'</b>'+
   (local?'':'<button type=button class=x data-a=rm data-host="'+esc(m.id)+'">Remove</button>')+'</div>';
+ if(m.state==='pending'||m.state==='changed')return h+trust(m)+'</div>';
  if(!m.ok)return h+'<div class=bad>Unreachable: '+esc(m.error||'no answer')+'</div></div>';
  const disks=(m.disks||[]).filter(d=>G.set.show_fine!==false||d.level!=='ok');
  h+=disks.map(d=>meter(d.mount,d.pct,d.level)).join('');
@@ -72,7 +86,7 @@ function machine(m,local){let h='<div class=mc data-k="'+esc(m.id)+'"><div class
  if((m.fixes||[]).length&&!S.pending&&!S.working)h+='<div class=fx>'+m.fixes.map(f=>'<button type=button class="g-btn sm" data-a=fix data-machine="'+esc(m.id)+'" data-fix="'+esc(f.fix)+'" data-arg="'+esc(f.arg)+'">'+esc(f.label)+'</button>').join('')+'</div>';
  return h+'</div>'}
 function render(){if(!S)return;const n=(S.local?1:0)+(S.hosts||[]).length;
- $('cnt').textContent=!S.loaded?'Checking…':S.working?'Running the fix…':S.red?S.red+' need'+(S.red===1?'s':'')+' attention':S.warn?S.warn+' to keep an eye on':n===1?'This machine is healthy':'All '+n+' machines are healthy';
+ $('cnt').textContent=!S.loaded?'Checking…':S.working?'Running the fix…':S.red?S.red+' need'+(S.red===1?'s':'')+' attention':S.confirm?S.confirm+' host'+(S.confirm===1?' waits':'s wait')+' for your OK':S.warn?S.warn+' to keep an eye on':n===1?'This machine is healthy':'All '+n+' machines are healthy';
  const p=S.pending;$('need').classList.toggle('hide',!p);
  if(p)G.patch($('need'),'<div class=h>Needs your OK</div><div class=q>'+esc(p.title)+'</div><div class=d>'+esc(p.detail)+'</div><code>'+esc(p.command)+'</code>'+
   '<div class=acts><button type=button class="g-btn sm ghost" data-a=cancel>Cancel</button><button type=button class="g-btn sm orange" data-a=approve data-id="'+esc(p.id)+'">'+esc(p.label)+'</button></div>');
@@ -80,5 +94,5 @@ function render(){if(!S)return;const n=(S.local?1:0)+(S.hosts||[]).length;
  G.patch($('hosts'),(S.hosts||[]).map(m=>machine(m,false)).join(''));
  const r=S.last;$('res').classList.toggle('hide',!r);if(r){$('res').textContent=r.text;$('res').classList.toggle('no',r.ok===false)}}
 G.onSettings(render);
-G.live({interval:3000,onData(d,st){if(st){S=st;render()}},floor:()=>!!S&&(!!S.pending||S.working)});
+G.live({interval:3000,onData(d,st){if(st){S=st;render()}},floor:()=>!S?false:S.working?'work':!!S.pending});
 </script></body></html>

@@ -28,6 +28,7 @@ BLURB = "Every email or reply as an editable draft. Send is the approval."
 OPEN = False
 ICON = "✉️"
 ADMIN_ACTIONS = ("mark_sent", "mark_failed")
+TAP_ONLY = ("send",)       # Send is the approval: only a tap in this draft's own card, never the agent, a script or the inbox
 PUBLIC = ("to", "cc", "subject", "body", "thread_id", "status", "message_id", "note")
 SEND_CMD = (hub.CFG.get("draft") or {}).get("send_command")
 SETTINGS = [

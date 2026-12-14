@@ -32,6 +32,9 @@ BLURB = "Drive your agent's browser from your phone to get past a captcha or 2FA
 CID = "takeover"
 ICON = "🖥"
 CARD_HTTP = ("frame",)
+# Everything this card does drives the real browser or ends the takeover: only the user's own taps (the card's token).
+# The agent, through the admin key, can open the card and wait, never press its controls or hand the browser back to itself.
+TAP_ONLY = ("handback", "giveup", "phone", "tab", "browser", "vault_list", "vault_fill", "tap", "text", "key", "scroll", "back", "reload")
 TCFG = hub.CFG.get("takeover") or {}
 SETTINGS = [
     {"id": "quality", "label": "Stream quality", "type": "select", "default": "normal", "group": "Takeover",
@@ -338,9 +341,28 @@ async def _page_origin():
     return f"{u.scheme}://{u.netloc}".lower(), u.netloc
 
 
+_DEFAULT_PORT = {"http": 80, "https": 443}
+
+
+def _origin(url):
+    """(scheme, host, port) of an http(s) URL, the way a browser sees its origin: host and scheme lower-cased, the
+    default port filled in. None for anything a credential must not be matched on: another scheme, no host, a bad
+    port, userinfo (https://good.example@evil.example is evil.example), or a host with characters a browser would
+    read differently (a backslash, a space, a control character)."""
+    try:
+        u = urlsplit(str(url or "").strip())
+        port = u.port
+    except ValueError:
+        return None
+    scheme, host = u.scheme.lower(), (u.hostname or "").lower()
+    if scheme not in _DEFAULT_PORT or "@" in u.netloc or not re.fullmatch(r"[a-z0-9]([a-z0-9._-]*[a-z0-9.])?|[0-9a-f:.]*:[0-9a-f:.]*", host):
+        return None
+    return scheme, host, _DEFAULT_PORT[scheme] if port is None else port
+
+
 def _same_origin(a, b):
-    ua, ub = urlsplit(str(a or "").lower()), urlsplit(str(b or "").lower())
-    return bool(ua.scheme) and ua.scheme == ub.scheme and ua.netloc == ub.netloc
+    oa = _origin(a)
+    return oa is not None and oa == _origin(b)
 
 
 FOCUS_JS = """(function(kind){
@@ -356,7 +378,16 @@ FOCUS_JS = """(function(kind){
 
 
 async def _focus(kind):
-    r = await cdp("Runtime.evaluate", {"expression": f"{FOCUS_JS}({json.dumps(kind)})", "returnByValue": True}, timeout=5)
+    """Runs FOCUS_JS in an isolated world of the top frame: it shares the DOM with the page but none of its
+    JavaScript, so the page can neither see the script nor swap out what it calls (querySelectorAll, focus, ...).
+    If the browser can't give us that world, nothing runs: never fall back to the page's own world."""
+    tree = await cdp("Page.getFrameTree", timeout=5)
+    fid = (((tree or {}).get("frameTree") or {}).get("frame") or {}).get("id")
+    world = await cdp("Page.createIsolatedWorld", {"frameId": fid, "worldName": "cardhub"}, timeout=5) if fid else None
+    ctx = (world or {}).get("executionContextId")
+    if not ctx:
+        raise RuntimeError("the browser gave no isolated script context for this page")
+    r = await cdp("Runtime.evaluate", {"expression": f"{FOCUS_JS}({json.dumps(kind)})", "contextId": ctx, "returnByValue": True}, timeout=5)
     return bool(((r or {}).get("result") or {}).get("value"))
 
 
@@ -367,7 +398,7 @@ async def vault_list():
     if not r.get("ok"):
         return {"error": r.get("error") or "The vault isn't available.", "host": host}
     items = [{"id": i["id"], "label": i.get("label") or host, "hint": (i.get("identifier") or "") + (" · 2FA code" if i.get("has_otp") else "")}
-             for i in r.get("items", []) if i.get("kind") == "login" and any(_same_origin(o, origin) for o in (i.get("origins") or [i.get("origin")]))]
+             for i in r.get("items", []) if i.get("kind") == "login" and not hub._is_api(i) and any(_same_origin(o, origin) for o in (i.get("origins") or [i.get("origin")]))]
     return {"items": items, "host": host}      # labels and usernames only; never a password
 
 
