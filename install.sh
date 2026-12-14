@@ -16,7 +16,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
 DIR=""; PORT=""; TS_PORT=""; SERVICE=""; NAME="hermes-cardhub"; HERMES_BIN="${HERMES_BIN:-}"; RUN_AS=""
-TAKEOVER=""; NO_TS=0; ROTATE=0; SKILL_DIR=""; NO_SKILL=0; NO_PLUGIN=0; PYTHON="${PYTHON:-python3}"
+TAKEOVER=""; NO_TS=0; PUBLIC_URL=""; ROTATE=0; SKILL_DIR=""; NO_SKILL=0; NO_PLUGIN=0; PYTHON="${PYTHON:-python3}"
 NO_SANDBOX=1; CHECK=0
 
 say()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
@@ -45,6 +45,10 @@ Usage: install.sh [options]
   --skill-dir DIR      where to install the skill (default: <hermes-home>/skills/live-cards)
   --no-skill           don't install the skill
   --no-plugin          don't install the Hermes plugin (the agent then uses card.py from the skill)
+  --public-url URL     no Tailscale: cards reach this service at URL, an https:// address you already run
+                       (a reverse proxy, a Cloudflare Tunnel, ...) that forwards to http://127.0.0.1:<port>.
+                       Every card carries its own key and the admin routes stay loopback-only, so this is safe
+                       to put on the internet. Remembered on re-runs.
   --no-tailscale       TEST ONLY: skip Tailscale; cards point at http://127.0.0.1:<port>
 USAGE
 }
@@ -69,6 +73,7 @@ while [ $# -gt 0 ]; do
     --no-skill) NO_SKILL=1 ;;
     --no-plugin) NO_PLUGIN=1 ;;
     --no-tailscale) NO_TS=1 ;;
+    --public-url) PUBLIC_URL="$2"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage; die "unknown option: $1" ;;
   esac
@@ -115,7 +120,7 @@ fi
 RUN_HOME="$(getent passwd "$RUN_AS" | cut -d: -f6)"; RUN_HOME="${RUN_HOME:-$HOME}"
 RUN_GROUP="$(id -gn "$RUN_AS")"
 if [ "$RUN_AS" = root ]; then
-  warn "The Hermes home is owned by root, so cardhub has to run as root too (sandboxed by systemd as far as it can be)."
+  warn "The Hermes home is owned by root, so cardhub has to run as root too."
   warn "Running Hermes itself as a normal user is safer; cardhub follows automatically on the next ./install.sh."
 else
   say "The service will run as '$RUN_AS' (owner of the Hermes home), not root"
@@ -302,9 +307,18 @@ case "${PUSH_STATE:-}" in
 esac
 if [ "$PUSH_OK" = 1 ] || [ "${PUSH_STATE:-}" = custom ]; then say "$PUSH_LINE"; else warn "$PUSH_LINE"; fi
 
-# ---------------------------------------------------------------- 3. Tailscale
+# ---------------------------------------------------------------- 3. Tailscale (or your own URL)
 DNS=""
-if [ "$NO_TS" = 1 ]; then
+_PREV_JSON="${DIR:-$HERMES_HOME/cardhub}/install.json"
+if [ -z "$PUBLIC_URL" ] && [ "$NO_TS" = 0 ] && [ -f "$_PREV_JSON" ]; then
+  PUBLIC_URL="$("$PYTHON" -c 'import json,sys;print(json.load(open(sys.argv[1])).get("public_url") or "")' "$_PREV_JSON" 2>/dev/null || true)"
+fi
+if [ -n "$PUBLIC_URL" ]; then
+  PUBLIC_URL="${PUBLIC_URL%/}"
+  case "$PUBLIC_URL" in https://*) ;; *) die "--public-url must start with https:// (phones and the apps refuse plain http)." ;; esac
+  NO_TS=1
+  say "No Tailscale: cards will reach this service at $PUBLIC_URL (point that address at http://127.0.0.1:<port>)."
+elif [ "$NO_TS" = 1 ]; then
   warn "--no-tailscale: TEST MODE. Cards will only work on this machine (http://127.0.0.1)."
 else
   command -v tailscale >/dev/null || die "Tailscale is required: cards reach this box only over your private tailnet.
@@ -379,7 +393,7 @@ print(" ".join(sorted(ps)))' || true)"
   if [ -n "$PREV_TS" ]; then TS_PORT="$PREV_TS"
   else TS_PORT=9446; while [[ " $used " == *" $TS_PORT "* ]]; do TS_PORT=$((TS_PORT+1)); done; fi
 fi
-if [ "$NO_TS" = 1 ]; then BASE="http://127.0.0.1:$PORT"; else BASE="https://$DNS:$TS_PORT"; fi
+if [ -n "$PUBLIC_URL" ]; then BASE="$PUBLIC_URL"; elif [ "$NO_TS" = 1 ]; then BASE="http://127.0.0.1:$PORT"; else BASE="https://$DNS:$TS_PORT"; fi
 say "Local port $PORT, card base $BASE"
 
 # ---------------------------------------------------------------- 5. Code
@@ -639,13 +653,13 @@ fi
 # ---------------------------------------------------------------- 10. Record what we did (for uninstall + re-runs)
 I_NAME="$NAME" I_SERVICE="$SERVICE" I_UNIT="${UNIT:-}" I_PORT="$PORT" I_TS="$TS_PORT" I_NOTS="$NO_TS" I_USER="$RUN_AS" \
 I_SKILL="$([ "$NO_SKILL" = 1 ] || echo "$SKILL_DIR")" I_PLUGIN="$([ "$NO_PLUGIN" = 1 ] || echo "$PLUGIN_DIR")" \
-I_DIR="$DIR" I_HH="$HERMES_HOME" I_PYTHON="$PYTHON" I_BIN="$HERMES_BIN" I_SANDBOX="$SANDBOX" I_RUNHOME="$RUN_HOME" \
+I_DIR="$DIR" I_HH="$HERMES_HOME" I_PYTHON="$PYTHON" I_BIN="$HERMES_BIN" I_SANDBOX="$SANDBOX" I_RUNHOME="$RUN_HOME" I_PUBLIC="$PUBLIC_URL" \
 "$PYTHON" - "$DIR/install.json" <<'PYEOF'
 import json, os, sys, time
 E = os.environ
 json.dump({"name": E["I_NAME"], "service": E["I_SERVICE"], "unit": E["I_UNIT"], "port": int(E["I_PORT"]),
            "ts_port": int(E["I_TS"]) if E["I_TS"] else None, "tailscale": E["I_NOTS"] == "0", "run_as": E["I_USER"],
-           "run_home": E["I_RUNHOME"], "sandbox": E["I_SANDBOX"],
+           "run_home": E["I_RUNHOME"], "sandbox": E["I_SANDBOX"], "public_url": E.get("I_PUBLIC") or None,
            "skill_dir": E["I_SKILL"], "plugin_dir": E["I_PLUGIN"], "dir": E["I_DIR"], "hermes_home": E["I_HH"],
            "hermes_bin": E["I_BIN"], "python": E["I_PYTHON"], "installed": time.strftime("%Y-%m-%dT%H:%M:%S")},
           open(sys.argv[1], "w"), indent=2)

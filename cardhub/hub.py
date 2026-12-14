@@ -245,7 +245,7 @@ def _eq(a, b):
 def _proxied(req):
     """tailscale serve (and any reverse proxy) adds these; a direct loopback caller has none of them."""
     hd = req.headers
-    return any(k in hd for k in ("X-Forwarded-For", "X-Forwarded-Host", "Tailscale-User-Login", "Tailscale-User-Name", "Forwarded"))
+    return any(k in hd for k in ("X-Forwarded-For", "X-Forwarded-Host", "X-Real-IP", "Cf-Connecting-IP", "Tailscale-User-Login", "Tailscale-User-Name", "Forwarded"))
 
 
 def is_admin(req):

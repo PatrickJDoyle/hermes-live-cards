@@ -5,7 +5,8 @@ a native-feeling card that keeps updating after the agent's turn ends: progress 
 edit and send, approvals you tap, your agent's browser when it hits a captcha.
 
 No app changes and no Hermes patches. It uses the app's own `::preview{file=...}` hook, a small Hermes plugin, and
-one small service on your Hermes box that your phone reaches only over your private Tailscale network.
+one small service on your Hermes box that the card reaches over your private Tailscale network, or over any HTTPS
+address you already run (`--public-url`).
 
 ## What you get
 
@@ -45,7 +46,16 @@ one small service on your Hermes box that your phone reaches only over your priv
 ## Requirements
 
 - **Hermes** on a Linux server with systemd, and the **Hermes iOS app or desktop app** (the cards render there).
-- **Tailscale** on that server and on the phone or computer you chat from, with MagicDNS and HTTPS certificates enabled.
+- **A way for the card to reach the service.** How your app connects to Hermes (Nous Portal, URL and password,
+  ...) doesn't matter: a card is its own small web page inside the chat, and its live updates and taps call the
+  cardhub service directly. Pick one:
+  - **Tailscale** (the default) on the server and on the phone or computer you chat from, with MagicDNS and HTTPS
+    certificates enabled. Nothing is exposed to the internet.
+  - **Your own HTTPS address**: `./install.sh --public-url https://cards.example.com`, where that address (a reverse
+    proxy, a Cloudflare Tunnel, ...) forwards to `http://127.0.0.1:<port>`. Every card carries its own key and the
+    admin routes only answer local callers, so this is safe to expose. Have the proxy set `X-Forwarded-For`.
+  - **Neither**: cards still render and their buttons fall back to sending a message through Hermes, but they don't
+    update live. A desktop app running on the same machine as Hermes needs no network setup at all.
 - Python 3.9+ on the server (the installer adds `aiohttp` if it's missing).
 - Optional: Hermes' API server (`API_SERVER_KEY`) for background-run job cards, Email triage and for Routines over HTTP;
   the Hermes vault for vault cards and for the API tokens other cards use; the official
@@ -97,9 +107,37 @@ It installs three things:
 
 | | Where | What it is |
 |---|---|---|
-| **cardhub** | `<HERMES_HOME>/cardhub`, systemd unit `hermes-cardhub` | the service cards talk to (127.0.0.1 only, published on your tailnet by `tailscale serve`) |
+| **cardhub** | `<HERMES_HOME>/cardhub`, systemd unit `hermes-cardhub` | the service cards talk to (127.0.0.1 only, published on your tailnet by `tailscale serve`, or behind your `--public-url`) |
 | **plugin** | `<HERMES_HOME>/plugins/live-cards` | native tools for the agent (`show_card`, `card_job`, `card_draft`, …), the browser fence, the approval transport |
 | **skill** | `<HERMES_HOME>/skills/live-cards` | tells the agent when to use which card |
+
+## What this installs and does (disclosure)
+
+Everything a reviewer or a careful user would want to know before installing:
+
+- **A long-running background service** (`hermes-cardhub`, systemd) on 127.0.0.1, running as the owner of your
+  Hermes home. It is not sandboxed by default so the Server health fix buttons (sudo) and the Hermes update card
+  work; `./install.sh --sandbox` runs it inside systemd's sandbox instead.
+- **Network exposure**: that service is published on your tailnet with `tailscale serve` (tailnet only, never the
+  internet), or at the `--public-url` you give it. Card routes need a per-card key; admin routes only answer local
+  callers that came through no proxy.
+- **Outbound network calls**, only from cards you switch on and set up: Open-Meteo (weather, coordinates only), your
+  calendar feed, Twilio and ElevenLabs (Calls), Coolify or GitHub (Deploys), the shop pages you add (Price watch).
+  No telemetry, no analytics, no update checks.
+- **Stored credentials**: `cardhub/config.json` (mode 0600) holds the admin key and the card secret. API tokens and
+  logins you give a card are saved in **Hermes' own vault** (`agent.vault_store`), never in a store of ours.
+- **Reads outside its own data**: Hermes' `state.db` (read-only, to fold cards away), cron job state, the files
+  Hermes generated (Library), and the browser Hermes drives (Takeover, off unless you install with
+  `--enable-takeover`).
+- **Shell commands**: `hermes send` (phone pushes), `hermes cron run`, `hermes update` (Hermes update card, only on
+  your tap), `ssh` to hosts you add (Server health), and `sudo -n` only for the exact per-unit rules you write.
+- **Hermes integration**: tools for the agent, a `pre_tool_call` hook (the takeover browser fence and the optional
+  email lock), an optional approval transport (`security.approval.transport: live-cards`, never set for you), and
+  `post_card`. It never auto-approves anything. Actions that reach the outside world (send, dial, buy, deploy,
+  update) only happen on a tap in the card.
+- **No self-updating code.** The card store switches the cards bundled in this repo on and off; it never downloads
+  anything. Updates arrive only as new commits you install.
+- **Independent security reviews**: see [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md).
 
 ## Security model
 

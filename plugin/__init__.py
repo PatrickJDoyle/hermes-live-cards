@@ -45,7 +45,7 @@ _state = {"fence": False, "fence_at": 0.0, "session": "", "transport_busy": 0, "
 # tests/test_units.py reads the Hermes source and fails if a browser tool appears that is in neither set.
 BROWSER_TOOLS = frozenset({"browser_exec", "browser_cdp", "browser_vault", "browser_dialog", "drive_preview", "computer_use"})
 NOT_THE_BROWSER = frozenset({"desktop_preview", "annotate_preview"})    # the desktop app's own preview pane and its overlay
-_MCP_BROWSER = re.compile(r"^mcp__[A-Za-z0-9]*(browser|playwright|puppeteer|chrome|chromium|cdp|selenium)", re.I)
+_MCP_BROWSER = re.compile(r"^(mcp|connectors)__[A-Za-z0-9_-]*(browser|playwright|puppeteer|chrome|chromium|cdp|selenium|stagehand|camofox)", re.I)
 HOST_ISOLATED = os.environ.get("HERMES_PLUGIN_HOST_PROCESS") == "1"     # plugins.isolation: host
 
 # A read-only run (email triage) is started by the hub under a session id with this prefix. In such a session only

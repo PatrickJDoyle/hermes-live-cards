@@ -67,7 +67,7 @@ def _ts(s):
 async def _call(method, url, token, headers=None, timeout=15):
     """(status, json or {"text"}) for one provider call. The token only ever goes to the URL it was looked up for."""
     async with hub.http().request(method, url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json", **(headers or {})},
-                                  timeout=ClientTimeout(total=timeout)) as r:
+                                  timeout=ClientTimeout(total=timeout), allow_redirects=False) as r:   # never carry the token to a redirect target
         try:
             d = await r.json(content_type=None)
         except Exception:

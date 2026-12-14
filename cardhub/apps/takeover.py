@@ -410,6 +410,8 @@ async def vault_fill(item_id):
     try:
         if not r.get("ok"):
             raise web.HTTPBadRequest(text=r.get("error") or "The vault didn't answer.")
+        if hub._is_api(r):
+            raise web.HTTPForbidden(text="That's an API token, not a website login.")
         if not any(_same_origin(o, origin) for o in (r.get("origins") or [r.get("origin")])):
             raise web.HTTPForbidden(text=f"That login was saved for a different site, not {host}.")
         done = []
