@@ -1719,6 +1719,20 @@ async def vault_logins():
     return [i for i in await _vault_items() if i.get("kind") == "login" and not _is_api(i)]
 
 
+def _ts(v):
+    """A vault created_at as a number: real Hermes writes ISO-8601 text, older or test vaults a float."""
+    if isinstance(v, (int, float)):
+        return float(v)
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+    except Exception:
+        try:
+            return float(v)
+        except Exception:
+            return 0.0
+
+
 async def _find_secret(origin, kind):
     """The NEWEST vault item of this kind saved for exactly this origin (a rotated token must win), or None."""
     o = norm_origin(origin)
@@ -1729,7 +1743,7 @@ async def _find_secret(origin, kind):
             continue
         origins = {norm_origin(x) for x in (i.get("origins") or [i.get("origin")]) if x}
         if want in origins or (kind == "api" and o in origins):       # the second form: a 1.1.0 "token@host" item
-            rank = (float(i.get("created_at") or 0), n)               # the vault lists oldest first
+            rank = (_ts(i.get("created_at")), n)               # the vault lists oldest first
             if best is None or rank > best[0]:
                 best = (rank, i)
     return best[1] if best else None

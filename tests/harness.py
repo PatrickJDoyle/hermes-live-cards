@@ -71,7 +71,7 @@ class Meta:
     identifier: str = None
     has_otp: bool = False
     allowed_origins: tuple = ()
-    created_at: float = 0.0
+    created_at: str = ""
 def totp_now(seed):
     return "123456"
 class VaultStore:
@@ -82,11 +82,11 @@ class VaultStore:
         if kind not in ("login", "payment", "address"):      # exactly what real Hermes accepts (agent/vault_store.py)
             raise ValueError("unknown vault kind")
         items = self._all(); rec = {"id": "vault_%04d" % (len(items) + 1), "kind": kind, "label": label, "origin": origin, "secret": dict(secret),
-                                    "created_at": __import__("time").time()}
+                                    "created_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()}
         items.append(rec); json.dump(items, open(PATH, "w")); return self._meta(rec)
     def _meta(self, r):
         s = r.get("secret") or {}
-        return Meta(r["id"], r["kind"], r["label"], r.get("origin"), s.get("identifier"), bool(s.get("otp_secret")), (), r.get("created_at") or 0.0)
+        return Meta(r["id"], r["kind"], r["label"], r.get("origin"), s.get("identifier"), bool(s.get("otp_secret")), (), r.get("created_at") or "")
     def list_items(self): return [self._meta(r) for r in self._all()]
     def get_meta(self, i): return next((self._meta(r) for r in self._all() if r["id"] == i), None)
     def resolve_secret(self, i): return dict(next(r for r in self._all() if r["id"] == i)["secret"])

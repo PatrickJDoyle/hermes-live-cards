@@ -193,10 +193,10 @@ class TestFindHermes(BoxCase):
 
 
 class TestSandbox(BoxCase):
-    """Review item 8: the systemd hardening is never dropped silently."""
+    """The systemd sandbox is opt-in (--sandbox); when asked for, it is never dropped silently."""
 
     def test_hardened_start_failure_stops_the_install_and_keeps_the_hardened_unit(self):
-        r = self.box.install("--service", "system", "--port", str(free_port()), STUB_SANDBOX_FAILS="1")
+        r = self.box.install("--service", "system", "--sandbox", "--port", str(free_port()), STUB_SANDBOX_FAILS="1")
         out = r.stdout + r.stderr
         self.assertNotEqual(r.returncode, 0, out)
         self.assertIn("Failed at step NAMESPACE", out)                   # the reason, from the journal
@@ -211,21 +211,21 @@ class TestSandbox(BoxCase):
         self.assertIn("disable --now hermes-cardhub", log)                # and not left restart-looping
         self.assertFalse((self.box.state / "hub.pid").exists())
 
-    def test_no_sandbox_is_an_explicit_flag_and_is_reported(self):
-        r = self.box.install("--service", "system", "--no-sandbox", "--port", str(free_port()), STUB_SANDBOX_FAILS="1",
+    def test_default_is_no_sandbox_so_every_card_works_and_is_reported(self):
+        r = self.box.install("--service", "system", "--port", str(free_port()), STUB_SANDBOX_FAILS="1",
                              CARDHUB_WAIT="15")
         out = r.stdout + r.stderr
         self.assertEqual(r.returncode, 0, out)
         unit = (self.box.units / "hermes-cardhub.service").read_text()
         self.assertNotIn("ProtectSystem", unit)
-        self.assertIn("NoNewPrivileges=true", unit)
+        self.assertNotIn("NoNewPrivileges", unit)           # sudo (health fixes) and hermes update must work
         self.assertIn("User=", unit)
-        self.assertIn("--no-sandbox: installing the service WITHOUT systemd's sandbox", out)
+        self.assertIn("without systemd's sandbox", out)
         self.assertIn("systemd sandbox OFF (--no-sandbox)", out)
         self.assertEqual(json.loads((self.box.dir / "install.json").read_text())["sandbox"], "OFF (--no-sandbox)")
 
     def test_hardened_start_that_works_reports_the_sandbox_on(self):
-        r = self.box.install("--service", "system", "--port", str(free_port()), CARDHUB_WAIT="15")
+        r = self.box.install("--service", "system", "--sandbox", "--port", str(free_port()), CARDHUB_WAIT="15")
         out = r.stdout + r.stderr
         self.assertEqual(r.returncode, 0, out)
         self.assertIn("ProtectSystem=full", (self.box.units / "hermes-cardhub.service").read_text())
@@ -233,8 +233,8 @@ class TestSandbox(BoxCase):
 
     def test_help_documents_the_opt_out(self):
         r = subprocess.run(["bash", str(REPO / "install.sh"), "--help"], capture_output=True, text=True)
-        self.assertIn("--no-sandbox", r.stdout)
-        self.assertIn("Never chosen for you", r.stdout)
+        self.assertIn("--sandbox", r.stdout)
+        self.assertIn("Off by default", r.stdout)
 
 
 class TestPush(BoxCase):

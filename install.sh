@@ -17,7 +17,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
 DIR=""; PORT=""; TS_PORT=""; SERVICE=""; NAME="hermes-cardhub"; HERMES_BIN="${HERMES_BIN:-}"; RUN_AS=""
 TAKEOVER=""; NO_TS=0; ROTATE=0; SKILL_DIR=""; NO_SKILL=0; NO_PLUGIN=0; PYTHON="${PYTHON:-python3}"
-NO_SANDBOX=0; CHECK=0
+NO_SANDBOX=1; CHECK=0
 
 say()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[33m!!\033[0m  %s\n' "$*" >&2; }
@@ -34,10 +34,10 @@ Usage: install.sh [options]
   --run-as USER        with --service system: the user the service runs as
                        (default: whoever owns the Hermes home; never root unless that is root)
   --name NAME          systemd unit name (default: hermes-cardhub)
-  --no-sandbox         with --service system: install the service WITHOUT systemd's sandbox (PrivateTmp,
-                       ProtectSystem, ...). Only for machines where the hardened service can't start (some
-                       containers and VPS types). Never chosen for you: without this flag a hardened service
-                       that fails to start stops the install with the reason, and nothing is downgraded.
+  --sandbox            with --service system: run the service inside systemd's sandbox (PrivateTmp,
+                       ProtectSystem, RestrictSUIDSGID, ...). Off by default because it stops the Server health
+                       fix buttons (sudo) and the Hermes update card (/usr is read-only) from working.
+  --no-sandbox         the default; kept so older install commands still work.
   --check              look only: print the Hermes, Python, agent dir and phone-push findings, change nothing
   --enable-takeover    opt in to browser takeover (off by default)
   --disable-takeover   turn takeover back off
@@ -60,6 +60,7 @@ while [ $# -gt 0 ]; do
     --run-as) RUN_AS="$2"; shift ;;
     --name) NAME="$2"; shift ;;
     --no-sandbox) NO_SANDBOX=1 ;;
+    --sandbox) NO_SANDBOX=0 ;;
     --check) CHECK=1 ;;
     --enable-takeover) TAKEOVER=on ;;
     --disable-takeover) TAKEOVER=off ;;
@@ -459,8 +460,7 @@ Environment=PYTHONDONTWRITEBYTECODE=1
 Restart=on-failure
 RestartSec=3
 MemoryMax=1G
-UMask=0077
-NoNewPrivileges=true"
+UMask=0077"
 # A system service also switches user and gets systemd's sandbox. (It still needs the Hermes home and the hermes
 # CLI, so it is not locked out of the user's files; it is kept away from the rest of the system.)
 SYS_USER="User=$RUN_AS
@@ -487,7 +487,7 @@ case "$SERVICE" in
     UNIT="${CARDHUB_UNIT_DIR:-/etc/systemd/system}/$NAME.service"
     systemctl stop "$NAME" >/dev/null 2>&1 || true
     if [ "$NO_SANDBOX" = 1 ]; then
-      warn "--no-sandbox: installing the service WITHOUT systemd's sandbox, as you asked (still runs as '$RUN_AS' with NoNewPrivileges)."
+      say "Service runs as '$RUN_AS' without systemd's sandbox (add --sandbox to lock it down; the update and fix cards then stop working)."
       printf '%s\n%s\n\n[Install]\nWantedBy=multi-user.target\n' "$UNIT_BODY" "$SYS_USER" > "$UNIT"
       SANDBOX="OFF (--no-sandbox)"
     else
@@ -536,7 +536,7 @@ if [ "$SERVICE" != none ]; then
       die "the service didn't come up on 127.0.0.1:$PORT with systemd's sandbox on (log above). Nothing was downgraded and the
      service is stopped and disabled. If the log shows the sandbox is what failed and you accept running without it, re-run:
        ./install.sh --no-sandbox   (plus the options you used this time)
-     (the service then still runs as '$RUN_AS' with NoNewPrivileges, but without PrivateTmp/ProtectSystem/...)."
+     (the service then still runs as '$RUN_AS', without PrivateTmp/ProtectSystem/...)."
     fi
     die "the service didn't come up on 127.0.0.1:$PORT (log above${WHY:+; $WHY})."
   fi

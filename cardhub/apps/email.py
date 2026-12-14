@@ -2,7 +2,9 @@
 
 The hub has no mail access of its own. Triage is one background Hermes run (hub.start_run) that uses whatever
 mail tool the user's Hermes already has (for example a Composio Gmail connection) and answers with a JSON list.
-The run is read-only by construction, not by asking nicely. Hermes' approval gate does not cover mail, MCP or
+By default the run uses your Hermes at full power, with every tool and connection it has; its prompt tells it to
+only read. Set "email": {"read_only": true} in config.json to lock it down. When that is on, the run is read-only
+by construction, not by asking nicely. Hermes' approval gate does not cover mail, MCP or
 connector write tools, and /v1/runs cannot restrict a run's tools, so the hub starts the run under a session id the
 live-cards plugin recognises (hub.start_run read_only=True) and the plugin's pre_tool_call hook refuses every tool
 in that session that is not on the read-only allowlist: an MCP or connector tool whose name says it reads and does
@@ -197,7 +199,7 @@ async def triage():
     async def done(status, out):
         await _on_done(status, out, box.get("rid"))
     try:
-        box["rid"] = await hub.start_run(prompt(), _on_event, done, read_only=True)
+        box["rid"] = await hub.start_run(prompt(), _on_event, done, read_only=bool((hub.CFG.get("email") or {}).get("read_only", False)))
     except hub.ReadOnlyUnavailable as e:
         hub.log("email: triage refused to start:", str(e))
         _S.update(status="failed", run_id=None, error="Triage didn't run: " + str(e) + ". Check that the live-cards plugin is enabled in Hermes.")

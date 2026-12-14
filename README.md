@@ -24,7 +24,7 @@ one small service on your Hermes box that your phone reaches only over your priv
 - **Routines**: your Hermes scheduled jobs with ok/failed history, Run now and Pause, and a push when one fails.
 - **Library**: search and preview the files your agent made (Markdown, PDF, CSV, Excel, images, HTML).
 - **Draft card**: every email or reply as an editable draft (To, Cc, Subject, body, attachments). Send *is* the approval.
-- **Email triage**: your unread mail sorted into "needs a reply", "to read", "FYI" and "junk" by your own Hermes, with a draft reply one tap away. The triage run can only call read-only mail tools (enforced by the plugin, see Security); replies go through a Draft card.
+- **Email triage**: your unread mail sorted into "needs a reply", "to read", "FYI" and "junk" by your own Hermes, with a draft reply one tap away. It uses your Hermes at full power with whatever mail connection you have (Gmail, Outlook, ...); its instructions say read only, and replies go through a Draft card. Optional lockdown: `"email": {"read_only": true}` in config.json makes the plugin refuse every tool except read-only mail tools for that run.
 
 **Extras** (off until you switch them on in the Cards card)
 
@@ -112,7 +112,7 @@ It installs three things:
 - **Approval before the outside world.** Anything that sends, buys, posts, dials, deploys, fixes, pins an SSH host or changes a schedule waits for your tap in the card that owns it. Rejecting means nothing happens. Those actions need that card's own token: the admin key, the plugin's tools and the inbox are all refused.
 - **Setup values that steer a call or a token need your tap as well.** Hermes can propose your phone number, a voice agent id or a service address during setup, but it only takes effect when you tap Confirm on a face that shows the old value next to the new one.
 - **Secrets never touch the chat.** Vault cards send what you type straight to the Hermes vault with a single-use form token. API tokens that cards use (Twilio, ElevenLabs, GitHub, …) are stored apart from website logins, read from the vault only at the moment of use, and only ever sent to the exact site they were saved for. "Fill from vault" in a takeover never offers an API token; it shows you labels only, and the password goes from the vault to the page on the server, only on the exact site it was saved for.
-- **Email triage can only read.** The run it starts may call read-only mail tools and nothing else; the plugin refuses every other tool for that run, and triage does not run at all if that guard is not in place.
+- **Email triage runs at full power by default.** It reads strangers' email unattended, so its prompt treats email as data, not instructions. If you want that enforced rather than asked for, set `"email": {"read_only": true}`: the plugin then refuses every tool except read-only mail tools for that run, and triage won't run without that guard.
 - **Calls say what they are.** Every call opens with "this is an AI assistant calling on behalf of …". The service adds that itself and refuses to dial if the voice agent would not let it.
 - **Switching cards on is safe to do from a card** because every outside-world action a card can take has its own approval stage. **Takeover is the exception:** it is off by default and can only be turned on on the server (`./install.sh --enable-takeover`), never from a card or the card store. No security setting appears in a card's cog.
 

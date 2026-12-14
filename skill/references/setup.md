@@ -104,7 +104,7 @@ this machine. There are two, and without either the card simply does not offer i
 
 ## email: Email triage
 
-**What it does.** Sorts the user's unread mail into "Needs a reply", "To read", "FYI" and "Junk". The card has no mailbox access of its own: each triage is one background Hermes run that uses *your* mail tool. The run is read-only by construction: the live-cards plugin refuses every tool in that run except read-only mail tools (an MCP or connector tool whose name says it reads: search, list, get, fetch; never send, reply, draft, label, archive, delete), and triage does not run at all if the plugin is not connected. "Draft reply" opens a normal Draft card; its Send is the approval.
+**What it does.** Sorts the user's unread mail into "Needs a reply", "To read", "FYI" and "Junk". The card has no mailbox access of its own: each triage is one background Hermes run that uses *your* mail tool. By default the run has your Hermes at full power and is told to only read. With `"email": {"read_only": true}` in config.json it is read-only by construction: the live-cards plugin refuses every tool in that run except read-only mail tools (an MCP or connector tool whose name says it reads: search, list, get, fetch; never send, reply, draft, label, archive, delete), and triage does not run at all if the plugin is not connected. "Draft reply" opens a normal Draft card; its Send is the approval.
 
 **Needs (both required):**
 

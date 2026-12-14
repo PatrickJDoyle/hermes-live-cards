@@ -30,6 +30,12 @@ def fail(msg):
 
 if os.environ.get("HERMES_AGENT_DIR"):
     sys.path.insert(0, os.environ["HERMES_AGENT_DIR"])
+    try:   # store-python installs (`hermes` is a #!/bin/sh wrapper) keep third-party deps such as `cryptography`
+        from pathlib import Path    # outside sys.path until Hermes activates them, exactly as its own launcher does
+        from pm.environments import activate_dependencies
+        activate_dependencies(Path(os.environ["HERMES_AGENT_DIR"]))
+    except Exception:
+        pass                         # older layouts: deps are already importable
 try:
     from agent.vault_store import VaultStore
 except Exception:
