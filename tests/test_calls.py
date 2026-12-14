@@ -400,5 +400,31 @@ class TestRestartMidCall(CallBase):
         self.assertEqual(s["outcome"], "failed"); self.assertIn("no longer knows", s["note"])
 
 
+
+class TestDemoMode(unittest.TestCase):
+    """calls.provider = "demo": the real Calls card, a scripted call on the other end, no phone account and no network."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.hub = Hub(cfg={"owner_name": "Sam Carter", "calls": {"provider": "demo", "close_secs": 2}})
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.hub.close()
+
+    def test_demo_call_runs_end_to_end_without_any_account(self):
+        st, d = self.hub.admin("/x/calls/new", {"to": "+12025550147", "name": "Luigi's Trattoria", "brief": "Table for two tonight."})
+        self.assertEqual(st, 200, d); cid = d["id"]
+        self.assertEqual(self.hub.admin(f"/k/{cid}/act/dial", {})[0], 403, "still tap-only in demo mode")
+        self.assertEqual(self.hub.act(cid, "dial", {}), (200, "dialling"))
+        self.assertTrue(wait_for(lambda: self.hub.poll(cid)["state"].get("question"), timeout=30), "the scripted question arrives")
+        self.assertEqual(self.hub.act(cid, "tell", {"text": "It's a birthday."}), (200, "sent"))
+        self.assertEqual(self.hub.act(cid, "answer", {"text": "7:30"}), (200, "sent"))
+        self.assertTrue(wait_for(lambda: self.hub.poll(cid)["state"]["status"] == "ended", timeout=40))
+        said = " ".join(e["text"] for e in self.hub.poll(cid, "?since=0")["events"] if e["kind"] == "say")
+        self.assertIn("calling on behalf of Sam Carter", said, "the fixed AI disclosure opens the demo call too")
+        self.assertIn("it's a birthday", said)
+        self.assertIn("7:30", self.hub.poll(cid)["state"].get("summary") or "")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

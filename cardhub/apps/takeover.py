@@ -185,6 +185,7 @@ async def _reader(ws):
                 async with S.cond:
                     S.frame = base64.b64decode(p["data"]); S.meta = p["metadata"]; S.fn += 1
                     S.cond.notify_all()
+                _sharpen_soon()
             elif d.get("method") == "Page.frameNavigated" and not d["params"]["frame"].get("parentId"):
                 S.url = d["params"]["frame"].get("url", S.url)
                 hub._STATE.pop(CID, None)
@@ -196,6 +197,44 @@ async def _reader(ws):
             for f in list(S.pending.values()):       # fail fast instead of letting every caller wait out its timeout
                 if not f.done(): f.set_exception(RuntimeError("the browser connection dropped"))
             S.pending.clear()
+
+
+_sharp = {"task": None, "lock": None, "t": 0.0}     # t: when the last screenshot finished
+
+
+def _shot_lock():
+    """A screenshot in flight makes Chrome read input coords at half scale (2x screens): taps and shots never overlap."""
+    if _sharp["lock"] is None: _sharp["lock"] = asyncio.Lock()
+    return _sharp["lock"]
+
+
+def _sharpen_soon():
+    """Screencast frames are CSS-px size (412 wide on a phone-size page) and soft. ~0.3s after the page settles,
+    swap in a full-resolution screenshot (device px). Taps map through the visual viewport, not the frame size."""
+    t = _sharp["task"]
+    if t and not t.done(): t.cancel()
+    _sharp["task"] = asyncio.get_running_loop().create_task(_sharpen(S.fn))
+
+
+async def _sharpen(fn):
+    try:
+        await asyncio.sleep(0.3)
+        if S.fn != fn or not S.casting: return
+        q = max(QUALITY.get(hub.settings_for("takeover", CID).get("quality"), 62), 85)
+        async with _shot_lock():
+            if S.fn != fn: return
+            try:
+                shot = await cdp("Page.captureScreenshot", {"format": "jpeg", "quality": q}, timeout=6)
+            finally:
+                _sharp["t"] = time.monotonic()
+        if shot and shot.get("data") and S.fn == fn:
+            async with S.cond:
+                S.frame = base64.b64decode(shot["data"]); S.fn += 1
+                S.cond.notify_all()
+    except asyncio.CancelledError:
+        pass
+    except Exception as e:
+        hub.log("takeover sharpen", repr(e))
 
 
 async def connect(browser, match=None, target_id=None):
@@ -315,11 +354,12 @@ def _host(url):
 async def state(cid, m):
     tabs, browsers = [], []
     if m.get("phase") == "live" and S.browser:
-        try:
-            tabs = [{"id": t["id"], "title": (t.get("title") or t.get("url", ""))[:60], "host": _host(t.get("url", ""))}
-                    for t in (await targets(S.browser))[:6]]
-        except Exception:
-            tabs = []
+        if TCFG.get("show_tabs"):      # off by default: the card would list the sites in the browser's other tabs
+            try:
+                tabs = [{"id": t["id"], "title": (t.get("title") or t.get("url", ""))[:60], "host": _host(t.get("url", ""))}
+                        for t in (await targets(S.browser))[:6]]
+            except Exception:
+                tabs = []
         browsers = [{"id": k, "label": v["label"]} for k, v in (await discover()).items()]
     host = _host(S.url)
     return {"v": f"{m.get('v')}-{S.target}-{host}-{','.join(t['id'] for t in tabs)}-{S.phone}-{len(browsers)}", "phase": m.get("phase"),
@@ -330,6 +370,48 @@ async def state(cid, m):
 def _xy(b):
     w, h = S.meta.get("deviceWidth") or 1280, S.meta.get("deviceHeight") or 800
     return max(0, min(w - 1, float(b.get("x", 0)) * w)), max(0, min(h - 1, float(b.get("y", 0)) * h))
+
+
+_VV = "(()=>{const v=visualViewport;return v?[v.offsetLeft,v.offsetTop,v.width,v.height]:null})()"
+_PROBE = "(()=>{if(!window.__tkp){window.__tkp=1;addEventListener('mousemove',e=>{window.__tkm=[e.clientX,e.clientY]},true)}window.__tkm=null;return 1})()"
+
+
+async def _calibrate(x, y):
+    """Some Chrome builds (headless + 2x screen + zoomed-out page) read input coords at another scale than the page
+    reports. A harmless mouse move near the top-left shows where the page receives it; correct the tap by that ratio."""
+    try:
+        seen = []
+        for px in (40.0, 44.0, 40.0, 44.0, 40.0, 44.0):      # two probes must agree (the scale can be mid-change)
+            await cdp("Runtime.evaluate", {"expression": _PROBE, "returnByValue": True}, timeout=3)
+            await cdp("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": px, "y": px}, timeout=3)
+            r = await cdp("Runtime.evaluate", {"expression": "window.__tkm", "returnByValue": True}, timeout=3)
+            got = ((r or {}).get("result") or {}).get("value")
+            if not (got and got[0] > 0 and got[1] > 0):
+                return x, y
+            seen.append((px / got[0], px / got[1]))
+            if len(seen) >= 2 and abs(seen[-1][0] - seen[-2][0]) < 0.05 and abs(seen[-1][1] - seen[-2][1]) < 0.05:
+                rx, ry = seen[-1]
+                if abs(rx - 1) > 0.08 or abs(ry - 1) > 0.08:
+                    return x * rx, y * ry
+                return x, y
+            await asyncio.sleep(0.1)
+    except Exception as e:
+        hub.log("takeover calibrate", repr(e))
+    return x, y
+
+
+async def _page_xy(b):
+    """A tap (fraction of the frame) in page CSS px. Phone-size pages are often zoomed out to fit (scale ~0.82), and
+    CDP input takes page px, so frame px landed up-left of the finger. The frame shows the visual viewport: map through it."""
+    try:
+        r = await cdp("Runtime.evaluate", {"expression": _VV, "returnByValue": True}, timeout=3)
+        v = ((r or {}).get("result") or {}).get("value")
+        if v and v[2] and v[3]:
+            fx = max(0.0, min(1.0, float(b.get("x", 0)))); fy = max(0.0, min(1.0, float(b.get("y", 0))))
+            return await _calibrate(v[0] + fx * v[2], v[1] + fy * v[3])
+    except Exception as e:
+        hub.log("takeover xy", repr(e))
+    return _xy(b)
 
 
 async def _page_origin():
@@ -452,15 +534,21 @@ async def act(cid, action, b):
     if action == "vault_fill":
         return await vault_fill(b.get("id"))
     if action == "tap":
-        x, y = _xy(b)
-        await front()
-        try:
-            if not S.phone: raise RuntimeError("mouse")
-            await cdp("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]}, timeout=3)
-            await cdp("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []}, timeout=3)
-        except Exception:
-            for typ in ("mouseMoved", "mousePressed", "mouseReleased"):
-                await cdp("Input.dispatchMouseEvent", {"type": typ, "x": x, "y": y, "button": "left", "clickCount": 1}, timeout=4)
+        t = _sharp["task"]
+        if t and not t.done(): t.cancel()
+        async with _shot_lock():
+            # Chrome needs a moment after a screenshot before input coords are read at the right scale again
+            settle = 0.3 - (time.monotonic() - _sharp["t"])
+            if settle > 0: await asyncio.sleep(settle)
+            x, y = await _page_xy(b)
+            await front()
+            try:
+                if not S.phone: raise RuntimeError("mouse")
+                await cdp("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]}, timeout=3)
+                await cdp("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []}, timeout=3)
+            except Exception:
+                for typ in ("mouseMoved", "mousePressed", "mouseReleased"):
+                    await cdp("Input.dispatchMouseEvent", {"type": typ, "x": x, "y": y, "button": "left", "clickCount": 1}, timeout=4)
         return "ok"
     if action == "text":
         await cdp("Input.insertText", {"text": str(b.get("text", ""))[:2000]}); return "ok"
@@ -511,7 +599,9 @@ async def _open(req):
     hub.emit(CID, "system", "Takeover started")
     S.last_pull = time.time()
     hub.set_fence("browser", True)
-    return web.json_response({"id": CID, "card": hub.write_card(CID, "takeover.html"), "since": n + 1})
+    # a fresh posting per takeover: the iOS app keeps one preview per file path, so a reused file showed a stale finished
+    # card ("Returned to Hermes"). repost() gives this one its own file and folds the copy posted before it.
+    return web.json_response({"id": CID, "card": hub.repost(CID, "takeover.html"), "since": n + 1})
 
 
 async def _frame(req):

@@ -88,6 +88,7 @@ class TestTakeoverWithARealBrowser(unittest.TestCase):
         self.assertEqual(st, 200); self.assertNotIn("error", d, d)
         s = self.hub.poll("takeover")["state"]
         self.assertEqual(s["phase"], "live"); self.assertEqual(s["browsers"][0]["label"], "Agent browser")
+        self.assertEqual(s["tabs"], [], "other tabs' sites stay out of the card unless takeover.show_tabs is set")
         self.assertIn(f"127.0.0.1:{self.api.port}", s["host"])
         self.assertTrue(self.hub.admin("/api/outbox?since=0&fence=0", timeout=40)[1]["fence"]["browser"], "the browser fence is up while the user holds control")
         st, body, hdr = self.hub.card("takeover", "/x/takeover/frame?after=-1", raw=True)

@@ -77,3 +77,4 @@ class VoiceAdapter:
 
 
 from voice import twilio_elevenlabs  # noqa: E402,F401  (registers itself)
+from voice import demo  # noqa: E402,F401  (demo mode: a scripted call, nothing dialled)

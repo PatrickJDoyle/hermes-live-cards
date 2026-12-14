@@ -8,6 +8,14 @@ No app changes and no Hermes patches. It uses the app's own `::preview{file=...}
 one small service on your Hermes box that the card reaches over your private Tailscale network, or over any HTTPS
 address you already run (`--public-url`).
 
+<p>
+  <img src="docs/img/job.jpg" width="19%" alt="A live job card: steps ticking off, Tell box to steer it, Stop">
+  <img src="docs/img/calls.jpg" width="19%" alt="The Calls card mid-call: live transcript, Tell the agent, Take over, Hang up">
+  <img src="docs/img/vault.jpg" width="19%" alt="Vault card: a password typed into the card goes straight to the Hermes vault">
+  <img src="docs/img/cards.jpg" width="19%" alt="The Cards card: core cards always on, others switched on and off">
+  <img src="docs/img/settings.jpg" width="19%" alt="A card flipped to its settings">
+</p>
+
 ## What you get
 
 **Core** (always on)
@@ -15,7 +23,7 @@ address you already run (`--public-url`).
 - **Job cards**: live steps and progress for long tasks, with Stop, "tell the agent" steering, and inline approvals and answers. Hermes' own approval and clarify prompts (stock `approvals.mode: smart`) are answered from the card.
 - **Needs-you inbox**: everything waiting on you, from every card, in one swipeable stack. You can decline, discard or cancel from it; anything that reaches the outside world (send, dial, buy, deploy, approve) is one tap on **Open card** away, in the card that owns it. Optionally every Hermes approval too (see "Hermes-wide approvals").
 - **Vault card**: type a password, token or payment card into a one-shot card; it goes straight into the Hermes vault, never through the chat.
-- **Calls**: Hermes makes a phone call for you. You see who it will call, the fixed AI disclosure, an opening line you can edit and an editable brief; nothing dials until you tap Dial. Then a live transcript, questions you answer with a tap, "tell the agent", Take over, Hang up, and a summary at the end. The call always opens by saying it is an AI assistant calling on your behalf. Uses Twilio and ElevenLabs Conversational AI behind a small adapter, so another voice provider can be added. Calls needs accounts most people don't have, so it stays out of the way until you set it up: the Cards card shows one line, "Calls: phone calls on your behalf (needs Twilio + ElevenLabs)", with a Set up button, and it appears by itself once those are connected.
+- **Calls**: Hermes makes a phone call for you. You see who it will call, the fixed AI disclosure, an opening line you can edit and an editable brief; nothing dials until you tap Dial. Then a live transcript, questions you answer with a tap, "tell the agent", Take over, Hang up, and a summary at the end. The call always opens by saying it is an AI assistant calling on your behalf. Uses Twilio and ElevenLabs Conversational AI behind a small adapter, so another voice provider can be added. Calls needs accounts most people don't have, so it stays out of the way until you set it up: the Cards card shows one line, "Calls: phone calls on your behalf (needs Twilio + ElevenLabs)", with a Set up button, and it appears by itself once those are connected. **Try it without a phone account:** set `"calls": {"provider": "demo"}` in `cardhub/config.json` and restart the service. Demo mode is the real Calls card with a scripted restaurant booking on the other end: nothing is dialled.
 - **Cards**: the card store. Every card with what it does, what it still needs, and a switch.
 - **Browser takeover** (off until you opt in on the server): see and drive your agent's real browser from your phone to solve a captcha or 2FA, fill a login from the vault without typing it, then hand back. Every one of the agent's browser tools is blocked while you hold control.
 
@@ -198,6 +206,9 @@ The browser tests (battery governor, fold away, XSS, layout, settings, the Set u
 when Node, `playwright-core` and a Chromium are available; see [`tests/README.md`](tests/README.md). Nothing in the
 tests places a call, sends an email or reaches a real account: Twilio, ElevenLabs, the mail run, deploy providers and
 shops are all stubs on 127.0.0.1.
+
+**Known gap:** the Calls card's Twilio + ElevenLabs adapter is covered by those stubs, but this version has not yet
+placed a real phone call end to end. Try it in demo mode first, and please open an issue if a real call misbehaves.
 
 ## Layout
 

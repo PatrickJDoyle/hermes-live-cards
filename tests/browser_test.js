@@ -106,12 +106,17 @@ async function open(browser, file, { width = 375, dark = false, clock = false, h
   page.polls = [];
   const id = path.basename(file, '.html').replace(/\.[0-9a-f]{6}$/, '');      // <cid>.<post>.html: each posting has its own file
   page.on('request', r => { const u = new URL(r.url()); if (r.method() === 'GET' && u.pathname === '/k/' + id) page.polls.push(Date.now()); });
+  // requests still in flight: the fake clock must not run ahead of a real round-trip (a 100ms answer is 8 fake seconds)
+  page.inflight = 0;
+  page.on('request', () => page.inflight++);
+  for (const ev of ['requestfinished', 'requestfailed']) page.on(ev, () => { page.inflight = Math.max(0, page.inflight - 1); });
   page.file = file; page.cid = id;
   return page;
 }
 const go = async (page, settle = 900) => { await page.goto('file://' + page.file); await page.waitForTimeout(settle); };
 // advance fake time in 1s steps, letting real network round-trips land in between
-async function advance(page, seconds) { for (let i = 0; i < seconds; i++) { await page.clock.runFor(1000); await sleep(12); } await sleep(60); }
+const settled = async page => { for (let t = 0; page.inflight > 0 && t < 3000; t += 5) await sleep(5); await sleep(12); };
+async function advance(page, seconds) { for (let i = 0; i < seconds; i++) { await page.clock.runFor(1000); await settled(page); } await sleep(60); }
 const count = (page, fn) => { const a = page.polls.length; return fn().then(() => page.polls.length - a); };
 const setVisible = (page, v) => page.evaluate(v => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => v ? 'visible' : 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); }, v);
 
@@ -563,7 +568,11 @@ async function foldAway(browser) {
   await p.dispatchEvent('.g-front .g-card', 'pointerdown');
   ok(await count(p, () => advance(p, 3)) === 0 && await p.evaluate(() => G.folded), 'fold: touching elsewhere does nothing while folded');
   if (T.shots) { fs.mkdirSync(T.shots, { recursive: true }); await p.screenshot({ path: path.join(T.shots, 'today-folded-375-light.png'), fullPage: true }); }
-  const tapped = await count(p, async () => { await p.click('.g-front .g-htitle'); await advance(p, 6); });
+  // the first fetch after unfolding is real network to the hub: let it land before the fake clock runs, or a slow box
+  // burns the whole 6 fake seconds while it is still in flight
+  const tapped = await count(p, async () => { await p.click('.g-front .g-htitle');
+    await p.waitForFunction(() => !G.folded && document.querySelectorAll('#secCal .row').length === 3, null, { timeout: 15000 }).catch(() => {});
+    await advance(p, 6); });
   const u = await p.evaluate(() => ({ folded: G.folded, status: G.status, rows: document.querySelectorAll('#secCal .row').length, back: document.querySelector('.g-flip').classList.contains('at-back') }));
   ok(!u.folded && u.status === 'live' && tapped >= 2 && u.rows === 3, 'fold: tapping the header unfolds it, and it fetches and polls again', `${tapped} polls ${JSON.stringify(u)}`);
   await advance(p, 200);
@@ -596,6 +605,8 @@ async function foldAway(browser) {
   // the newest copy: its first request is a jittered peek that carries its post id
   const n1 = await open(browser, T.cards.today.card, { clock: true });
   const first = []; n1.on('request', q => { const u = new URL(q.url()); if (u.pathname === '/k/today') first.push(u.search); });
+  // freeze the clock while it loads: the jitter is 30-450ms, so a real-time wait here raced it
+  await n1.clock.pauseAt(new Date(Date.now() + 1000));
   await n1.goto('file://' + n1.file); await sleep(250);
   const before = first.length;
   await advance(n1, 1);
