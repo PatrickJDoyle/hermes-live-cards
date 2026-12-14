@@ -146,14 +146,10 @@ def _fail(status: int, d: dict) -> str:
 
 
 def _remember_session() -> None:
-    """Note which chat is using cards, so cards the hub sends later land in that chat."""
-    try:
-        from gateway.session_context import bound_session_key
-        key = bound_session_key()
-        if key:
-            _state["session"] = key
-    except Exception:
-        pass
+    """Hermes has no public way for a plugin to learn the calling chat's routing key, and the catalog allows public
+    surfaces only. So cards the hub sends outside a turn are not posted into a chat; they go out as a phone push that
+    opens the card (the outbox's fallback). Kept as a seam for when Hermes offers one."""
+    return None
 
 
 def _show(ctx, card_path: str, text: str = "") -> dict:

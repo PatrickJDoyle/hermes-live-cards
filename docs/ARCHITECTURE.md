@@ -20,7 +20,7 @@
 | Piece | Where | Why |
 |---|---|---|
 | `show_card`, `card_job`, `card_wait`, `card_run`, `card_draft`, `card_call`, `card_vault`, `card_setup`, `card_do`, `card_takeover` | plugin (`register_tool`) | The agent calls a tool instead of remembering shell or curl recipes. No key is ever in a prompt: the plugin reads the admin key from `config.json` itself. |
-| Cards sent outside a turn (job finished, daily card) | plugin (`ctx.post_card`) | A card is posted into the chat with no model turn and no throwaway push session. Needs the `conversation.cards` capability; if Hermes refuses, the hub falls back to a phone push. |
+| Cards sent outside a turn (job finished, daily card) | hub (phone push) | A phone push that opens the card. Posting it straight into the chat would need the chat's routing key, and Hermes has no public way for a plugin to learn it (the plugin uses public surfaces only), so these go out as pushes. Cards shown during a turn are posted with `ctx.post_card` when `conversation.cards` is granted. |
 | Phone pushes for failures and approvals | hub (`hermes send -t push`) | These must reach a locked phone, so they stay real pushes. |
 | Answering Hermes' approvals from a card | plugin (`register_approval_transport("live-cards")`) | Hermes hands the redacted request to the transport; the plugin turns it into a card + inbox item and returns your tap. Inactive until you select it in Hermes' config. |
 | Prompts open in other chats | plugin (`on_session_prompt` hooks) | Hermes lets plugins *see* these but only a transport may answer, so they show in the inbox read-only. |
