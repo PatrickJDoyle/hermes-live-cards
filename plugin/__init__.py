@@ -467,6 +467,13 @@ def _tools(ctx):
             return _ok(status=acts[-1]["action"].upper(), next="handback: carry on. giveup: the user couldn't do it; stop and say so.")
         return _ok(status="WAITING", since=d.get("n", 0), next="Call card_takeover wait again with this `since`.")
 
+    def card_telegram(params, **_):
+        body = {k: params.get(k) for k in ("id", "text", "button", "chat") if params.get(k)}
+        st, d = _call("/api/tg/send", body, timeout=40)
+        if st != 200:
+            return _fail(st, d)
+        return _ok(chat=d.get("chat"), next="The card is in the user's Telegram chat as a button that opens it. Say one short line.")
+
     S = lambda desc, props, req=(): {"description": desc, "parameters": {"type": "object", "properties": props, "required": list(req)}}
     s = {"type": "string"}
     return [
@@ -534,6 +541,12 @@ def _tools(ctx):
             "then action=wait until HANDBACK or GIVEUP. Only works if the owner enabled takeover.",
             {"action": {"type": "string", "enum": ["open", "wait"]}, "match": {**s, "description": "part of the stuck page's URL"},
              "reason": {**s, "description": "what the user needs to do"}, "since": {"type": "integer"}, "timeout": {"type": "integer"}}, ["action"])),
+        ("card_telegram", card_telegram, S(
+            "Put a live card into the user's Telegram chat with Hermes, as a button that opens the real card inside Telegram. "
+            "Use it when the user talks to you in Telegram (which can't show ::preview cards). id: the card id from the tool that "
+            "made the card (or today, inbox, cards, ... for those cards).",
+            {"id": s, "text": {**s, "description": "the message above the button"}, "button": {**s, "description": "button label, default Open card"},
+             "chat": {**s, "description": "Telegram chat id; default: the one allowed Telegram user"}}, ["id"])),
     ]
 
 
@@ -628,7 +641,7 @@ def _outbox_loop(ctx):
     while not _state["stop"]:
         try:
             q = (f"/api/outbox?since={since if since is not None else 10**12}&fence={'1' if _state['fence'] else '0'}"
-                 f"&caps=ro,fence2{',host' if HOST_ISOLATED else ''}")
+                 f"&caps=ro,fence2{',host' if HOST_ISOLATED else ''}{',say' if hasattr(ctx, 'inject_message') else ''}")
             st, d = _call(q, timeout=40)
             if st != 200:
                 time.sleep(15)
@@ -640,6 +653,9 @@ def _outbox_loop(ctx):
                 continue
             for it in d.get("items", []):
                 since = max(since, int(it["i"]))
+                if "say" in it:      # a model-turn button pressed in a card opened in Telegram: the user's next message there
+                    _call("/api/outbox/said", {"i": it["i"], "ok": _tg_say(ctx, it)}, timeout=10)
+                    continue
                 posted = False
                 if _state["session"] and not HOST_ISOLATED:      # host isolation has no post_card: the hub pushes instead
                     try:
@@ -655,6 +671,18 @@ def _outbox_loop(ctx):
         except Exception:
             log.debug("live-cards outbox loop error", exc_info=True)
             time.sleep(15)
+
+
+def _tg_say(ctx, it) -> bool:
+    """Hermes' public ctx.inject_message into the user's Telegram DM with Hermes (their id was checked by the hub
+    against Telegram's signature and the allowlist). False unless plugins.entries.live-cards.allow_gateway_injection."""
+    try:
+        uid = str(int(it["tg_user"]))
+        return bool(ctx.inject_message(str(it["say"])[:500], role="user",
+                                       origin={"platform": "telegram", "chat_id": uid, "chat_type": "dm", "user_id": uid}))
+    except Exception:
+        log.debug("live-cards: inject_message failed", exc_info=True)
+        return False
 
 
 def register(ctx):

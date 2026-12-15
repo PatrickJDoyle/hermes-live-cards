@@ -29,6 +29,8 @@
   card.py takeover open [--match "<part of the url>"] [--reason "<what the user must do>"]
   card.py takeover wait [--since N] [--timeout 900]   -> HANDBACK | GIVEUP | TIMEOUT
 
+  card.py tg-send <id> ["text"] ["Button label"] [--chat ID]   -> the card as a button in Telegram (Hermes' own bot)
+
 Talks only to 127.0.0.1:<port> with the admin key from config.json (which never appears in any card).
 """
 import argparse, json, os, sys, time, urllib.error, urllib.request
@@ -104,6 +106,8 @@ def main():
     t = s.add_parser("takeover").add_subparsers(dest="sub", required=True)
     to = t.add_parser("open"); to.add_argument("--match", default=""); to.add_argument("--reason", default=""); to.add_argument("--browser", default="")
     tw = t.add_parser("wait"); tw.add_argument("--since", type=int, default=0); tw.add_argument("--timeout", type=int, default=900)
+    g = s.add_parser("tg-send"); g.add_argument("id"); g.add_argument("text", nargs="?", default=""); g.add_argument("button", nargs="?", default="")
+    g.add_argument("--chat", default="")
     x = a.parse_args()
 
     if x.cmd == "open":
@@ -210,6 +214,9 @@ def main():
                     print(acts[-1]["action"].upper()); return
                 since = r.get("n", since)
             print("TIMEOUT"); sys.exit(1)
+    elif x.cmd == "tg-send":
+        r = call("/api/tg/send", {"id": x.id, "text": x.text, "button": x.button, "chat": x.chat})
+        print(f"SENT to Telegram chat {r['chat']}: {r['url']}")
 
 
 if __name__ == "__main__":

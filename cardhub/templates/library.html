@@ -53,7 +53,7 @@ async function loadPreview(id){const it=S.items.find(x=>x.id===id);if(!it||cache
 function attach(id,h){const box=$('pvc-'+id);if(box&&box._h!==h){box.innerHTML=h;box._h=h}}
 G.on('click','[data-toggle]',el=>{const id=el.dataset.toggle;if(open.has(id))open.delete(id);else open.add(id);render()});
 G.on('click','[data-send]',el=>{const it=S.items.find(x=>x.id===el.dataset.send);if(!it)return;
- G.say('Send me the file "'+it.name+'" from the '+it.folder+' folder (library id '+it.id+')').then(ok=>G.toast(ok?'Asked Hermes for it':'Open this card in the Hermes app to do that'))});
+ G.say('Send me the file "'+it.name+'" from the '+it.folder+' folder (library id '+it.id+')').then(ok=>G.toast(ok?'Asked Hermes for it':G.away()))});
 G.on('click','[data-type]',el=>{type=el.dataset.type;shown=0;render()});
 G.on('click','[data-a=more]',()=>{shown+=(+G.set.page_size||40);render()});
 G.on('input','#q',()=>{clearTimeout(qT);qT=setTimeout(()=>{shown=0;render()},220)});

@@ -18,7 +18,9 @@ class Demo(VoiceAdapter):
     async def start(self, call):
         rid = call["id"]
         _Q[rid] = asyncio.Queue()
-        return {"demo": rid, "first": call.get("first_message") or "Hello, this is an AI assistant.",
+        # the user's opening line (if any) is already in first_message: the scripted ask only stands in when there is none
+        ask = "" if call.get("opening") else " I'd like to book a table for two tonight, please."
+        return {"demo": rid, "first": (call.get("first_message") or "Hello, this is an AI assistant.") + ask,
                 "owner": (call.get("owner") or "").strip()}
 
     def caps(self, ref):
@@ -67,7 +69,7 @@ class Demo(VoiceAdapter):
             await on_event({"type": "status", "status": "ringing"}); await asyncio.sleep(3)
             await on_event({"type": "status", "status": "in-call"}); t0 = time.time()
             await say("them", "Good evening, Luigi's Trattoria, Marco speaking.", 1)
-            await say("agent", ref.get("first") + " I'd like to book a table for two tonight, please.", 2)
+            await say("agent", ref.get("first"), 2)
             await say("them", "Tonight? Let me check... we're quite busy. I have 7:30 or 8:15.", 3)
             await say("agent", "Thanks, one moment while I check which suits.", 2)
             await on_event({"type": "question", "id": "q1", "text": "Luigi's has 7:30 or 8:15 tonight. Which one?",

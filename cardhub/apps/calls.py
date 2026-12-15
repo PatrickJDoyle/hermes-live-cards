@@ -246,7 +246,7 @@ async def act(cid, action, body):
         opening = _opening(body["opening"]) if body.get("opening") is not None else _opening(m.get("opening"))     # as edited in the card
         m = hub.upd(cid, brief=brief, opening=opening, status="dialling", phase="running", dialled=time.time(), note=None)   # claimed before any await
         hub.emit(cid, "approve", "You tapped Dial")
-        call = {"id": cid, "to": m["to"], "name": m.get("name") or "", "brief": brief, "first_message": first_message(m), "prompt": prompt(m),
+        call = {"id": cid, "to": m["to"], "name": m.get("name") or "", "brief": brief, "first_message": first_message(m), "opening": opening, "prompt": prompt(m),
                 "owner": owner(), "hook_token": hook_token(cid) if hub.conf("calls").get("hook_base") else ""}
         try:
             why = await ADAPTER.preflight(call)

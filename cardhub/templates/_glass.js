@@ -28,7 +28,9 @@
   G.say=async function(text,o){const h=window.hermes;if(!h||typeof h.send!=='function')return false;
     try{const t=String(text).slice(0,480),r=o&&o.hidden?h.send(t,{hidden:true}):h.send(t);if(r&&typeof r.then==='function'){const a=await r;return !(a&&a.ok===false)}return true}catch(_){return false}};
   G.on=function(type,sel,fn){doc.addEventListener(type,e=>{const el=e.target&&e.target.closest&&e.target.closest(sel);if(el)fn(el,e)})};
-  G.on('click','[data-say]',el=>{G.say(el.dataset.say).then(ok=>{if(!ok)G.toast('Open this card in the Hermes app to do that')})});
+  // where G.say can't reach Hermes: the hint to show (in Telegram, the answer is the chat itself)
+  G.away=m=>window.__TG__?'Reply in the chat instead':m||'Open this card in the Hermes app to do that';
+  G.on('click','[data-say]',el=>{G.say(el.dataset.say).then(ok=>{if(!ok)G.toast(G.away())})});
 
   // ---- battery governor ----
   // The iOS app keeps every card in a chat alive and reports each one as visible, so visibility alone is useless.
@@ -173,7 +175,7 @@
       '. Read references/setup.md in the live-cards skill, section "'+s.app+'", then walk me through it one step at a time. '+
       'Anything secret goes through card_vault, never typed in chat. Save with card_setup, then check it.'};
   G.askSetup=async function(s){const ok=await G.say(G.setupText(s),{hidden:true});
-    G.toast(ok?'Hermes will walk you through it in the chat':'Open this card in the Hermes app to set it up');return ok};
+    G.toast(ok?'Hermes will walk you through it in the chat':G.away('Open this card in the Hermes app to set it up'));return ok};
   function suList(items){return '<div class=g-su-list>'+items.map(i=>'<div class="g-su-it '+(i.ok?'ok':i.optional?'opt':'no')+'"><i class=g-su-m>'+(i.ok?TICK:CROSS)+'</i>'+
     '<div class=g-su-t><b>'+esc(i.label)+(i.optional&&!i.ok?' <em>optional</em>':'')+'</b>'+(i.why?'<small>'+esc(i.why)+'</small>':'')+'</div></div>').join('')+'</div>'}
   G.setupList=suList;
@@ -304,7 +306,7 @@
   G.on('click','[data-g=reset]',async()=>{pending={};try{applyCfg(JSON.parse(await G.post('settings',{values:{},scope:scope,reset:true},{quiet:true})));renderSettings();msg('Reset')}catch(e){msg(e.message)}});
   async function ask(){const i=G.$('gAsk');const v=i&&i.value.trim();if(!v)return;
     const ok=await G.say('Change the "'+C.title+'" live card (kind '+C.kind+', id '+C.id+'): '+v);
-    if(ok){i.value='';msg('Sent to Hermes')}else msg('Open this card in the Hermes app to ask Hermes')}
+    if(ok){i.value='';msg('Sent to Hermes')}else msg(G.away('Open this card in the Hermes app to ask Hermes'))}
   G.on('click','[data-g=ask]',ask);
   G.on('keydown','#gAsk',(el,e)=>{if(e.key==='Enter'){e.preventDefault();ask()}});
 

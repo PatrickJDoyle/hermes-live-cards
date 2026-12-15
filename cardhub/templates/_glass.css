@@ -18,6 +18,9 @@ html[data-density=compact]{--g-pad:11px;--g-gap:5px;--g-rowpad:6px}
 @media (prefers-color-scheme:dark){:root{--g-edge:color-mix(in srgb,#fff 22%,transparent);--g-fill:color-mix(in srgb,var(--cd) 46%,transparent);
   --g-shadow:0 1px 2px rgba(0,0,0,.3),0 6px 14px -8px rgba(0,0,0,.6)}}
 html{-webkit-tap-highlight-color:transparent;-webkit-font-smoothing:antialiased}
+/* Font: the Hermes app injects its own; anywhere that injects none (Telegram, a browser) gets the system font, not Times.
+   :where() has no specificity, so any font the host sets wins. */
+:where(html){font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 body{color:var(--fg);margin:0;font-feature-settings:"ss01","cv11";letter-spacing:-.005em}
 
 /* Containment: nothing may exceed the chat frame's width, no sideways drift, no double-tap zoom */

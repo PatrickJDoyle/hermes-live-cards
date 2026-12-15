@@ -51,6 +51,27 @@ address you already run (`--public-url`).
 - **Fold away**: once you've sent a few more messages (5 by default, 1 for a finished card), a card folds to its header and makes no requests at all. Tap it to open it again. Open a card like Today again and only the newest copy is live; the older ones stay folded.
 - **Build your own**: one Python file plus one HTML template per card. See [`examples/hello`](examples/hello).
 
+## Telegram
+
+If you talk to Hermes in Telegram, which can't show `::preview` cards, your agent can send any card as a button
+(`card_telegram`). Tapping it opens the real, live card inside Telegram as a Mini App: it updates, and its buttons
+(Save, Dial, Approve, Tell the agent) work. It uses Hermes' own bot and allowlist (`TELEGRAM_BOT_TOKEN`,
+`TELEGRAM_ALLOWED_USERS` in Hermes' `.env`); there is nothing to set up. By hand:
+
+```bash
+python3 ~/.hermes/cardhub/card.py tg-send <card id> "Your morning" "Open Today"    # e.g. card id: today
+```
+
+- **Your phone must reach the hub over https**, as for the Hermes app: Tailscale on the phone, or `--public-url`.
+- **The button holds no key**, only the card's id. The card is handed over only after the hub has checked
+  Telegram's signature on who opened it (under a day old) and that they are on the allowlist
+  (`"telegram": {"allowed_users": [...]}` in `cardhub/config.json` overrides Hermes' list).
+- **"Ask Hermes" buttons** (Set this up with Hermes, Ask Hermes to change this card) send your next message in that
+  Telegram chat only if you allow the plugin to inject messages (`plugins.entries.live-cards.allow_gateway_injection: true`
+  in Hermes' config, never set for you). Otherwise they say "Reply in the chat instead".
+- Known issues: web_app buttons only work in a private chat with the bot, not in groups. Telegram's theme is
+  applied when the card opens, not when you switch theme with it open.
+
 ## Requirements
 
 - **Hermes** on a Linux server with systemd, and the **Hermes iOS app or desktop app** (the cards render there).
@@ -130,7 +151,8 @@ Everything a reviewer or a careful user would want to know before installing:
   internet), or at the `--public-url` you give it. Card routes need a per-card key; admin routes only answer local
   callers that came through no proxy.
 - **Outbound network calls**, only from cards you switch on and set up: Open-Meteo (weather, coordinates only), your
-  calendar feed, Twilio and ElevenLabs (Calls), Coolify or GitHub (Deploys), the shop pages you add (Price watch).
+  calendar feed, Twilio and ElevenLabs (Calls), Coolify or GitHub (Deploys), the shop pages you add (Price watch),
+  and the Telegram Bot API (`sendMessage` with Hermes' own bot token, only when you or your agent send a card to Telegram).
   No telemetry, no analytics, no update checks.
 - **Stored credentials**: `cardhub/config.json` (mode 0600) holds the admin key and the card secret. API tokens and
   logins you give a card are saved in **Hermes' own vault** (`agent.vault_store`), never in a store of ours.
@@ -139,10 +161,15 @@ Everything a reviewer or a careful user would want to know before installing:
   `--enable-takeover`).
 - **Shell commands**: `hermes send` (phone pushes), `hermes cron run`, `hermes update` (Hermes update card, only on
   your tap), `ssh` to hosts you add (Server health), and `sudo -n` only for the exact per-unit rules you write.
+- **Telegram**: a card opened in Telegram loads Telegram's own script (`https://telegram.org/js/telegram-web-app.js`)
+  in the page that then holds that card's key. The hub reads `TELEGRAM_BOT_TOKEN` and `TELEGRAM_ALLOWED_USERS` from
+  Hermes' `.env` to check who opened it. The `/tg/<card id>` routes answer without a key but give no card content
+  without valid Telegram sign-in data.
 - **Hermes integration**: tools for the agent, a `pre_tool_call` hook (the takeover browser fence and the optional
-  email lock), an optional approval transport (`security.approval.transport: live-cards`, never set for you), and
-  `post_card`. It never auto-approves anything. Actions that reach the outside world (send, dial, buy, deploy,
-  update) only happen on a tap in the card.
+  email lock), an optional approval transport (`security.approval.transport: live-cards`, never set for you),
+  `post_card`, and `inject_message` (only for Telegram "ask Hermes" buttons, only if you grant
+  `allow_gateway_injection`). It never auto-approves anything. Actions that reach the outside world (send, dial, buy,
+  deploy, update) only happen on a tap in the card.
 - **No self-updating code.** The card store switches the cards bundled in this repo on and off; it never downloads
   anything. Updates arrive only as new commits you install.
 - **Independent security reviews**: see [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md).
@@ -152,7 +179,7 @@ Everything a reviewer or a careful user would want to know before installing:
 - **Tailnet only.** The service listens on `127.0.0.1` and is published only through `tailscale serve`. Nothing is exposed to the internet.
 - **Every card has its own token.** A card file contains one credential: an HMAC of that card's id. It opens that card's state and buttons and nothing else. It cannot start agent runs, create cards, read another card, read files, or reload code. Someone who extracts the token from one card gets that one card. The inbox is no exception: it never receives another card's token.
 - **The admin key never leaves the box.** Starting runs, creating cards and reloading apps need a separate admin key that only local scripts and the plugin read from `config.json` (mode 0600). It is never written into a card, never shown to the model, and is refused on any request that came through the tailnet proxy.
-- **Everything is authenticated.** Every route except `GET /health` checks a token with a constant-time compare, reads included.
+- **Everything is authenticated.** Every route except `GET /health` checks a token with a constant-time compare, reads included. The Telegram routes (`/tg/<card id>`) check Telegram's signed sign-in data and your allowlist instead, and give out nothing without them.
 - **Cards can't be turned against you.** Card content is escaped, buttons are bound with `data-*` attributes (no inline handlers), and each card carries a Content-Security-Policy that only lets it talk to your hub.
 - **Private files.** Card files, card state and config are mode 0600. The service runs as the user who owns your Hermes home, not as root (unless your Hermes itself runs as root), with systemd sandboxing that the installer never drops silently.
 - **Approval before the outside world.** Anything that sends, buys, posts, dials, deploys, fixes, pins an SSH host or changes a schedule waits for your tap in the card that owns it. Rejecting means nothing happens. Those actions need that card's own token: the admin key, the plugin's tools and the inbox are all refused.

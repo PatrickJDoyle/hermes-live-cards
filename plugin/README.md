@@ -27,6 +27,7 @@ Plugins are opt-in in Hermes. On a terminal the installer runs `hermes plugins e
 | `card_setup` | Guided setup for a card that still needs something (calendar, phone provider, ...) |
 | `card_do` | The small things a card allows without a tap: add or remove a price watch, refresh, propose a server to watch. Never approve, buy, dial, deploy or fix |
 | `card_takeover` | Hand the user the browser inside the chat to solve a CAPTCHA, 2FA or login, then wait for hand-back |
+| `card_telegram` | Put a card into the user's Telegram chat as a button that opens the live card inside Telegram (Hermes' own bot) |
 
 Hooks:
 - `pre_tool_call`: while you hold the agent's browser in a takeover card, every browser tool is blocked. A read-only background run (email triage, if you switch read-only on) may only call its allowlisted tools.
@@ -34,6 +35,10 @@ Hooks:
 
 Optional approval transport `live-cards` (`security.approval.transport: live-cards`, never switched on for you):
 every Hermes approval becomes a card plus an inbox item, and your tap answers it.
+
+Optional `allow_gateway_injection` (`plugins.entries.live-cards.allow_gateway_injection: true`, never switched on for
+you): a card opened in Telegram can then send its "ask Hermes" buttons as your next message in that Telegram chat,
+through Hermes' public `ctx.inject_message`. Without it those buttons say "Reply in the chat instead".
 
 Capability `conversation.cards`: cards go into the chat without spending an agent turn. Without it, cards sent
 between turns arrive as a phone push instead.

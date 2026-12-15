@@ -7,7 +7,7 @@ description: Show live, tappable cards in Hermes chats (iOS and desktop apps) in
 
 A reply line `::preview{file="/abs/path/card.html"}` renders that HTML **inline** in the Hermes iOS and desktop apps. The cardhub service keeps those cards live: they poll it for state and send the user's taps back to it.
 
-**Use the `live-cards` tools** (`show_card`, `card_job`, `card_wait`, `card_run`, `card_draft`, `card_call`, `card_vault`, `card_setup`, `card_do`, `card_takeover`). Each returns either `preview` (a `::preview{...}` line: put it on its own line in your reply, exactly as given, with only a short sentence beside it) or `posted: true` (the card is already in the chat: don't repeat it).
+**Use the `live-cards` tools** (`show_card`, `card_job`, `card_wait`, `card_run`, `card_draft`, `card_call`, `card_vault`, `card_setup`, `card_do`, `card_takeover`, `card_telegram`). Each returns either `preview` (a `::preview{...}` line: put it on its own line in your reply, exactly as given, with only a short sentence beside it) or `posted: true` (the card is already in the chat: don't repeat it).
 
 If the tools are not available (plugin not enabled), every one has a shell twin in `python3 {{CARDHUB}}/card.py`; run it with `--help`. Never read or print cardhub's `config.json`.
 
@@ -29,6 +29,7 @@ If the tools are not available (plugin not enabled), every one has a shell twin 
 | A card says "Set up", or a message starts `Set up the "<title>" live card with me` | Guided setup: see "Setting a card up" below |
 | "Watch this price", "did the deploy go out?", "how's the server?", "is there a Hermes update?" | `show_card` card=prices / deploys / health / update (extras: off until switched on) |
 | A site blocks you (captcha, 2FA, "are you human") | `card_takeover`, only if enabled |
+| You are talking to the user in **Telegram** (it can't show `::preview` cards) | Make the card as usual, then `card_telegram {id}`: it arrives as a button that opens the live card inside Telegram. Don't paste the preview line there |
 
 ## Job card
 

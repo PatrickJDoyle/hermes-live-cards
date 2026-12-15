@@ -16,6 +16,8 @@ Auth (every route except GET /health and OPTIONS):
   admin key   X-Admin-Key, for local scripts and the Hermes plugin only. Never written into HTML, and
               refused on any request that arrived through a proxy (tailscale serve), so it is
               loopback-only in practice.
+  Telegram    /tg/<id> and /tg/<id>/say: Telegram's signed initData from an allowed user (tg.py), checked in
+              the handler. The GET page is a loader with no card content and no key.
 
 Listens on 127.0.0.1:<port> only; phones reach it over the tailnet via `tailscale serve`.
 """
@@ -23,8 +25,10 @@ import asyncio, atexit, base64, contextvars, hashlib, hmac, importlib, importlib
 import re, secrets, shutil, signal, sqlite3, sys, threading, time, uuid
 from pathlib import Path
 from aiohttp import web, ClientSession, ClientTimeout
+from urllib.parse import urlparse
+import tg
 
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 H = Path(__file__).resolve().parent
 CFG_PATH = Path(os.environ.get("CARDHUB_CONFIG") or (H / "config.json"))
 CFG = json.load(open(CFG_PATH))
@@ -2072,6 +2076,111 @@ async def h_notice(req):
     return web.Response(text="ok")
 
 
+# ---------------- Telegram: a card opened from a web_app button (tg.py) ----------------
+_SAID = {}      # outbox item -> did the plugin's ctx.inject_message take it
+_TG_LAST = {}   # Telegram user -> time of their last model-turn button (one a second at most)
+
+
+def tg_conf():
+    """(telegram config, Hermes' bot token, allowed user ids). Reads <HERMES_HOME>/.env: call it off the loop."""
+    c = CFG.get("telegram") or {}
+    env = tg.hermes_env(HERMES_HOME)
+    return c, env.get("TELEGRAM_BOT_TOKEN", ""), tg.allowed(c, env)
+
+
+async def tg_user(init_data):
+    """The allowed Telegram user behind this initData, else 403 (never saying why)."""
+    _c, token, users = await off_loop(tg_conf)
+    uid = tg.check(init_data, token, users)
+    if uid is None:
+        raise web.HTTPForbidden(text="forbidden")
+    return uid
+
+
+async def h_tg(req):
+    """GET /tg/<cid>: the page a Telegram web_app button opens. No key and no card content: it posts Telegram's
+    initData back. POST /tg/<cid> (body: initData): the card itself, for an allowed Telegram user only."""
+    cid = req.match_info["cid"]; m = meta(cid)
+    if not (m.get("card") and m.get("tg")):        # only cards that were sent to Telegram open there
+        raise web.HTTPNotFound()
+    if req.method == "GET":
+        if not (await off_loop(tg_conf))[1]:
+            raise web.HTTPNotFound()
+        pol = csp().replace("script-src 'unsafe-inline'", "script-src 'unsafe-inline' " + tg.SCRIPT, 1)
+        return web.Response(text=tg.LOADER, content_type="text/html", headers={"Content-Security-Policy": pol})
+    await tg_user((await req.text())[:8192])
+    return web.Response(text=tg.card_html(await off_loop(Path(m["card"]).read_text)), content_type="text/html")
+
+
+async def h_tg_say(req):
+    """POST /tg/<cid>/say {init_data, text}: a button that needs a model turn, pressed in Telegram. The Hermes plugin
+    hands it to Hermes' public ctx.inject_message as the user's next message in their Telegram chat with Hermes."""
+    try:
+        b = await req.json()
+    except ValueError:
+        raise web.HTTPBadRequest(text="bad json")
+    uid = await tg_user(str(b.get("init_data") or ""))
+    text = " ".join(str(b.get("text") or "").split())[:500]
+    if not text or not meta(req.match_info["cid"]) or time.time() - _TG_LAST.get(uid, 0) < 1:
+        raise web.HTTPBadRequest(text="nothing to send")
+    if not (plugin_connected() and "say" in PLUGIN_CAPS):
+        return web.json_response({"ok": False})
+    global _OUT_SEQ
+    _TG_LAST[uid] = time.time(); _OUT_SEQ += 1; i = _OUT_SEQ
+    OUTBOX.append({"i": i, "say": text, "tg_user": uid, "t": time.time()}); del OUTBOX[:-50]; _wake("__outbox__")
+    end = time.time() + 12
+    while i not in _SAID and time.time() < end:
+        await wait_change(f"__said{i}", end - time.time())
+    return web.json_response({"ok": _SAID.pop(i, False)})
+
+
+async def h_outbox_said(req):
+    """POST /api/outbox/said {i, ok}: the plugin's answer for a Telegram model-turn button. Admin only."""
+    b = await req.json()
+    i = int(b.get("i") or 0)
+    if any(o["i"] == i and "say" in o for o in OUTBOX):
+        _SAID[i] = bool(b.get("ok")); _wake(f"__said{i}")
+    return web.Response(text="ok")
+
+
+async def h_tg_send(req):
+    """POST /api/tg/send {id, text?, button?, chat?}: put a card into Telegram as a web_app button, through Hermes'
+    own bot. Admin only. The button URL is <base>/tg/<id>: no key in it."""
+    b = await req.json()
+    cid = str(b.get("id") or ""); m = meta(cid)
+    if not m.get("card"):
+        raise web.HTTPNotFound(text="no such card")
+    c, token, users = await off_loop(tg_conf)
+    if not token:
+        raise web.HTTPConflict(text="Telegram isn't set up in Hermes (no TELEGRAM_BOT_TOKEN in its .env).")
+    chat = str(b.get("chat") or "").strip() or (str(next(iter(users))) if len(users) == 1 else "")
+    if not re.fullmatch(r"-?\d{1,20}", chat):
+        raise web.HTTPBadRequest(text="Say which Telegram chat id to send to (there isn't exactly one allowed user).")
+    url = f"{BASE}/tg/{cid}"
+    upd(cid, tg=True)
+    if urlparse(url).scheme != "https" and urlparse(url).hostname not in ("127.0.0.1", "localhost"):
+        raise web.HTTPConflict(text=f"Telegram only opens https addresses, and the card base is {BASE}. Use Tailscale "
+                                    "(install.sh without --no-tailscale) or install.sh --public-url https://...")
+    try:
+        async with http().get(url, timeout=ClientTimeout(total=10)) as r:
+            ok = r.status == 200 and tg.SCRIPT in await r.text()
+    except Exception:
+        ok = False
+    if not ok:
+        raise web.HTTPBadGateway(text=f"{url} doesn't answer from here, so Telegram couldn't open it either. Check the "
+                                      "hermes-cardhub service and tailscale serve (or your --public-url proxy).")
+    body = {"chat_id": chat, "text": str(b.get("text") or m.get("title") or "Live card")[:1000],
+            "reply_markup": {"inline_keyboard": [[{"text": str(b.get("button") or "Open card")[:60], "web_app": {"url": url}}]]}}
+    try:      # never log or echo the request URL: it holds the bot token
+        async with http().post(f"{(c.get('api_base') or 'https://api.telegram.org').rstrip('/')}/bot{token}/sendMessage", json=body) as r:
+            d = await r.json(content_type=None)
+    except Exception as e:
+        d = {"description": type(e).__name__}
+    if not (isinstance(d, dict) and d.get("ok")):
+        raise web.HTTPBadGateway(text="Telegram refused it: " + str((d or {}).get("description") or "no answer")[:200])
+    return web.json_response({"ok": True, "chat": chat, "url": url})
+
+
 # ---------------- HTTP ----------------
 CORS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type, X-Card-Token, X-Card-Id, X-Vault-Token",
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Max-Age": "600",
@@ -2091,7 +2200,7 @@ def authorize(req):
     name = getattr(info.route, "name", None) if hasattr(info, "route") else None
     if name in ("card", "act") and card_authed(req, cid):
         req["cid"] = cid; return
-    if name == "hook":
+    if name in ("hook", "tg", "tg_say"):      # hook: the app checks its own signature; tg: Telegram's initData (h_tg)
         return
     if name == "x":
         mod = MODS.get(info.get("app"))
@@ -2313,8 +2422,11 @@ def build_app():
         web.post("/api/prompt", h_prompt), web.post("/api/notice", h_notice),
         web.get("/health", h_health), web.post("/admin/reload", h_reload),
         web.get("/api/cards", h_cards), web.post("/api/cards", h_cards), web.post("/api/setup/{app}", h_setup),
-        web.post("/api/act/{app}", h_app_act),
+        web.post("/api/act/{app}", h_app_act), web.post("/api/outbox/said", h_outbox_said), web.post("/api/tg/send", h_tg_send),
+        web.post("/tg/{cid}/say", h_tg_say, name="tg_say"),
     ])
+    t = app.router.add_resource("/tg/{cid}", name="tg")
+    t.add_route("GET", h_tg); t.add_route("POST", h_tg)
     app.router.add_resource("/hook/{app}/{tail:.*}", name="hook").add_route("POST", h_hook)
     x = app.router.add_resource("/x/{app}/{tail:.*}", name="x")
     x.add_route("GET", h_x); x.add_route("POST", h_x)

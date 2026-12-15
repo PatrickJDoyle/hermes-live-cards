@@ -426,5 +426,14 @@ class TestDemoMode(unittest.TestCase):
         self.assertIn("it's a birthday", said)
         self.assertIn("7:30", self.hub.poll(cid)["state"].get("summary") or "")
 
+    def test_demo_says_the_booking_line_once(self):
+        for opening in ("Hi, I would like to book a table for two tonight.", ""):
+            st, d = self.hub.admin("/x/calls/new", {"to": "+12025550147", "name": "Luigi's", "brief": "Table for two.", "opening": opening})
+            cid = d["id"]; self.hub.act(cid, "dial", {})
+            said = lambda: [e["text"] for e in self.hub.poll(cid, "?since=0")["events"] if e["kind"] == "say" and e.get("who") == "agent"]
+            self.assertTrue(wait_for(said, timeout=20))
+            self.hub.act(cid, "hangup", {})
+            self.assertEqual(said()[0].lower().count("book a table"), 1, said()[0])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
