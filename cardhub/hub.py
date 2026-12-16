@@ -28,7 +28,7 @@ from aiohttp import web, ClientSession, ClientTimeout
 from urllib.parse import urlparse
 import tg
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 H = Path(__file__).resolve().parent
 CFG_PATH = Path(os.environ.get("CARDHUB_CONFIG") or (H / "config.json"))
 CFG = json.load(open(CFG_PATH))

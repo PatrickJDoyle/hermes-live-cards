@@ -115,9 +115,9 @@ the ones the hub sends by itself arrive as phone pushes instead.
 
 The installer is idempotent: re-run it to upgrade. It keeps your keys, ports and config. Remove everything with
 `~/.hermes/cardhub/uninstall.sh`. It finds Hermes' Python whether `hermes` is a console script or a `#!/bin/sh`
-wrapper. The service is always installed with its systemd sandbox: if the hardened unit will not start on your
-machine the installer stops and shows systemd's reason instead of quietly installing an unsandboxed one
-(`--no-sandbox` is the explicit opt-out).
+wrapper. The service is not sandboxed by default (see the disclosure below for why). With `--sandbox` it runs
+inside systemd's sandbox, and if that hardened unit will not start on your machine the installer stops and shows
+systemd's reason instead of quietly installing an unsandboxed one.
 
 At the end it prints a `push:` line (available, or unavailable and why) and, per card, **ready** or **needs setup**
 with the reason, for example:
@@ -147,9 +147,12 @@ Everything a reviewer or a careful user would want to know before installing:
 - **A long-running background service** (`hermes-cardhub`, systemd) on 127.0.0.1, running as the owner of your
   Hermes home. It is not sandboxed by default so the Server health fix buttons (sudo) and the Hermes update card
   work; `./install.sh --sandbox` runs it inside systemd's sandbox instead.
-- **Network exposure**: that service is published on your tailnet with `tailscale serve` (tailnet only, never the
-  internet), or at the `--public-url` you give it. Card routes need a per-card key; admin routes only answer local
-  callers that came through no proxy.
+- **Network exposure**: that service is published on your tailnet with `tailscale serve` (tailnet only), or at the
+  `--public-url` you give it. Card routes need a per-card key; admin routes only answer local callers that came
+  through no proxy. Calls has one optional extra: for the voice agent to ask you a question mid-call, its provider
+  must reach `POST /hook/calls/<call id>/<token>`, so you would publish that path to the internet yourself (for
+  example with Tailscale Funnel or your `--public-url`) and confirm its address in the Calls setup. Each hook URL
+  carries a per-call token. Without it, calls still work; the agent just can't ask you anything mid-call.
 - **Outbound network calls**, only from cards you switch on and set up: Open-Meteo (weather, coordinates only), your
   calendar feed, Twilio and ElevenLabs (Calls), Coolify or GitHub (Deploys), the shop pages you add (Price watch),
   and the Telegram Bot API (`sendMessage` with Hermes' own bot token, only when you or your agent send a card to Telegram).
@@ -176,13 +179,14 @@ Everything a reviewer or a careful user would want to know before installing:
 
 ## Security model
 
-- **Tailnet only.** The service listens on `127.0.0.1` and is published only through `tailscale serve`. Nothing is exposed to the internet.
+- **Tailnet only by default.** The service listens on `127.0.0.1` and is published through `tailscale serve`. Nothing reaches the internet unless you choose it: `--public-url`, or publishing the Calls hook for mid-call questions (see the disclosure above). Both still need a per-card or per-call token.
 - **Every card has its own token.** A card file contains one credential: an HMAC of that card's id. It opens that card's state and buttons and nothing else. It cannot start agent runs, create cards, read another card, read files, or reload code. Someone who extracts the token from one card gets that one card. The inbox is no exception: it never receives another card's token.
 - **The admin key never leaves the box.** Starting runs, creating cards and reloading apps need a separate admin key that only local scripts and the plugin read from `config.json` (mode 0600). It is never written into a card, never shown to the model, and is refused on any request that came through the tailnet proxy.
 - **Everything is authenticated.** Every route except `GET /health` checks a token with a constant-time compare, reads included. The Telegram routes (`/tg/<card id>`) check Telegram's signed sign-in data and your allowlist instead, and give out nothing without them.
 - **Cards can't be turned against you.** Card content is escaped, buttons are bound with `data-*` attributes (no inline handlers), and each card carries a Content-Security-Policy that only lets it talk to your hub.
-- **Private files.** Card files, card state and config are mode 0600. The service runs as the user who owns your Hermes home, not as root (unless your Hermes itself runs as root), with systemd sandboxing that the installer never drops silently.
+- **Private files.** Card files, card state and config are mode 0600. The service runs as the user who owns your Hermes home, not as root (unless your Hermes itself runs as root). systemd's sandbox is opt-in (`--sandbox`); when you ask for it, the installer never drops it silently.
 - **Approval before the outside world.** Anything that sends, buys, posts, dials, deploys, fixes, pins an SSH host or changes a schedule waits for your tap in the card that owns it. Rejecting means nothing happens. Those actions need that card's own token: the admin key, the plugin's tools and the inbox are all refused.
+- **Which approvals go through Hermes.** Hermes' own approval and clarify prompts (a command or tool waiting for you) are answered from the card back to Hermes, so Hermes enforces them. A card's own Approve/Reject (an agent asking "go ahead?" in a job card, a draft's Send in agent mode) is recorded by the card and read by the waiting agent: the card guarantees the agent cannot tap it, and the agent is trusted to honour Reject. Actions the card service carries out itself (a draft sent with `send_command` set, Dial, buy, deploy, fixes, updates) do not go through Hermes' approval system at all: they run only on a tap with that card's own token, which is enforced by the service, not by the agent.
 - **Setup values that steer a call or a token need your tap as well.** Hermes can propose your phone number, a voice agent id or a service address during setup, but it only takes effect when you tap Confirm on a face that shows the old value next to the new one.
 - **Secrets never touch the chat.** Vault cards send what you type straight to the Hermes vault with a single-use form token. API tokens that cards use (Twilio, ElevenLabs, GitHub, …) are stored apart from website logins, read from the vault only at the moment of use, and only ever sent to the exact site they were saved for. "Fill from vault" in a takeover never offers an API token; it shows you labels only, and the password goes from the vault to the page on the server, only on the exact site it was saved for.
 - **Email triage runs at full power by default.** It reads strangers' email unattended, so its prompt treats email as data, not instructions. If you want that enforced rather than asked for, set `"email": {"read_only": true}`: the plugin then refuses every tool except read-only mail tools for that run, and triage won't run without that guard.
