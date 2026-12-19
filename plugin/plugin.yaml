@@ -1,7 +1,10 @@
 name: live-cards
-version: 1.2.1
-description: "Live, tappable cards in Hermes chats: job progress with Stop/steer, approvals, editable drafts, vault entry, phone calls you approve and watch, routines, a needs-you inbox and browser takeover. Talks to the local cardhub service."
+version: 1.3.0
+manifest_version: 2
+description: "Live, tappable cards in Hermes chats: job progress with Stop/steer, approvals, editable drafts, vault entry, phone calls you approve and watch, routines, a needs-you inbox and browser takeover. Talks to its companion card service on 127.0.0.1, set up separately from this folder (companion/setup.sh)."
 author: "hermes-live-cards"
+homepage: https://github.com/PatrickJDoyle/hermes-live-cards
+requires_hermes: ">=0.23.5"
 provides_tools:
   - show_card
   - card_job
@@ -20,3 +23,80 @@ provides_hooks:
   - on_session_prompt_settled
 capabilities:
   - conversation.cards
+# The plugin itself is stdlib only. These are the companion card service's imports (companion/), declared here so they
+# are pinned and reviewed with this plugin and resolve under Hermes' own constraints. companion/setup.sh installs exactly
+# these strings when the Python it runs the service with doesn't already satisfy them. Optional, never required:
+# PyYAML (takeover reads browser.cdp_url from config.yaml) and openpyxl (.xlsx previews in the Library card).
+python_dependencies:
+  - "aiohttp>=3.9,<4"
+  - "yarl>=1.8,<2"
+# plugins.entries.live-cards.settings. Edit with `hermes plugins config live-cards` or Desktop: Settings, Plugins.
+# Every secret is optional: a card that needs one shows a Set up face until it is entered. They are stored by Hermes
+# (its .env, through its own writer), read by this plugin with agent.secret_scope.get_secret, and handed to the
+# companion card service on 127.0.0.1 in memory. Telegram's bot token is never handed over.
+config_schema:
+  companion_config:
+    type: str
+    default: ""
+    label: "Card service config"
+    description: "Path of the companion card service's config.json. Empty: <HERMES_HOME>/cardhub/config.json, where companion/setup.sh puts it."
+  api_server_url:
+    type: str
+    default: ""
+    label: "Hermes API server address"
+    description: "Only if Hermes' API server is not on http://127.0.0.1:8642. Loopback addresses only."
+  read_only_tools:
+    type: list
+    default: []
+    label: "Read-only tools for email triage"
+    description: "Exact tool names a read-only email triage run may call (with email.read_only on in the card service). Only list tools that cannot change the mailbox. Anything not listed is refused."
+  takeover_fenced_tools:
+    type: list
+    default: []
+    label: "Extra browser tools to pause during takeover"
+    description: "Exact names of browser tools from other plugins or MCP servers to block while you drive the browser in a takeover card. Hermes' own browser tools are always blocked."
+  api_server_key:
+    type: secret
+    env: API_SERVER_KEY
+    label: "Hermes API server key"
+    description: "Hermes' own API server key (the same API_SERVER_KEY Hermes uses). Enables background-run job cards, email triage, Buy in the price watch and Routines over HTTP."
+  telegram_bot_token:
+    type: secret
+    env: TELEGRAM_BOT_TOKEN
+    label: "Telegram bot token"
+    description: "Hermes' own Telegram bot token (the same TELEGRAM_BOT_TOKEN its Telegram gateway uses). Used inside Hermes to send a card as a button; the card service only gets the key Mini App sign-ins are checked with."
+  telegram_allowed_users:
+    type: secret
+    env: TELEGRAM_ALLOWED_USERS
+    label: "Telegram allowed users"
+    description: "Hermes' own TELEGRAM_ALLOWED_USERS: who may open a card in Telegram."
+  twilio_account_sid:
+    type: secret
+    env: LIVE_CARDS_TWILIO_ACCOUNT_SID
+    label: "Twilio Account SID (Calls)"
+    description: "Calls card: the phone line. Only sent to api.twilio.com."
+  twilio_auth_token:
+    type: secret
+    env: LIVE_CARDS_TWILIO_AUTH_TOKEN
+    label: "Twilio auth token (Calls)"
+    description: "Calls card. Only sent to api.twilio.com."
+  elevenlabs_api_key:
+    type: secret
+    env: LIVE_CARDS_ELEVENLABS_API_KEY
+    label: "ElevenLabs API key (Calls)"
+    description: "Calls card: the voice. Only sent to api.elevenlabs.io."
+  calendar_ics_url:
+    type: secret
+    env: LIVE_CARDS_CALENDAR_ICS_URL
+    label: "Calendar feed link (Today)"
+    description: "Today card: your calendar's private ICS link. Works like a password."
+  github_token:
+    type: secret
+    env: LIVE_CARDS_GITHUB_TOKEN
+    label: "GitHub token (Deploys)"
+    description: "Deploys card: a fine-grained token limited to your repositories, Actions read and write. Only sent to the GitHub API."
+  coolify_token:
+    type: secret
+    env: LIVE_CARDS_COOLIFY_TOKEN
+    label: "Coolify API token (Deploys)"
+    description: "Deploys card. Only sent to the Coolify address you confirmed in the card."

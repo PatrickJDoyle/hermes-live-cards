@@ -93,7 +93,7 @@ class TestAuth(Base):
         self.assertEqual(set(os.listdir(self.hub.state / "cards")), before)
 
     def test_source_uses_constant_time_compare(self):
-        src = (REPO / "cardhub" / "hub.py").read_text()
+        src = (REPO / "plugin" / "companion" / "hub.py").read_text()
         self.assertIn("secrets.compare_digest", src)
         self.assertNotRegex(src, r"!=\s*(ADMIN_KEY|KEY)\b|==\s*(ADMIN_KEY|KEY)\b")
 
@@ -126,9 +126,9 @@ class TestFilesAndCards(Base):
         self.assertNotIn("</script><script>window.__xss", html)
 
     def test_templates_have_no_inline_handlers_and_esc_covers_quotes(self):
-        for f in list((REPO / "cardhub" / "templates").glob("*.html")) + list((REPO / "examples").rglob("*.html")):
+        for f in list((REPO / "plugin" / "companion" / "templates").glob("*.html")) + list((REPO / "examples").rglob("*.html")):
             self.assertNotRegex(f.read_text(), r"\son[a-z]+\s*=", f"{f.name} has an inline event handler")
-        js = (REPO / "cardhub" / "templates" / "_glass.js").read_text()
+        js = (REPO / "plugin" / "companion" / "templates" / "_glass.js").read_text()
         self.assertIn("\"'\":'&#39;'", js)
         self.assertNotIn("window.setInterval=", js); self.assertNotIn("window.fetch=", js)   # no monkey-patching left
 
@@ -298,7 +298,7 @@ class TestFoldAway(Base):
         self.say("s2", "user", "one"); self.assertTrue(wait_for(lambda: self.fold(other) == (False, 1)))
 
     def test_first_scan_starts_near_the_end_and_db_is_opened_read_only(self):
-        src = (REPO / "cardhub" / "hub.py").read_text()
+        src = (REPO / "plugin" / "companion" / "hub.py").read_text()
         self.assertIn('mode=ro', src[src.index("def _fold_scan"):src.index("def _fold_load")])
         self.assertIn("where id > ?", src[src.index("def _fold_scan"):src.index("def _fold_load")], "only rows after the cursor are read")
 

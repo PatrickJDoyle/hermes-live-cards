@@ -45,8 +45,7 @@ SETTINGS = [
 REQUIRES = [
     {"id": "api", "label": "Hermes API server key", "optional": True, "section": "buy",
      "why": "Buy hands the purchase to a background Hermes run, which needs the API server.",
-     "how": "Set API_SERVER_KEY in the Hermes .env (Hermes' API server), restart Hermes, then re-run the live-cards install.sh "
-            "so cardhub picks the key up. Watching prices and drop alerts work without it.",
+     "how": "Turn on Hermes' API server (API_SERVER_KEY in Hermes' own settings) and restart Hermes. The live-cards plugin reads the key inside Hermes and hands it to this service; nothing to copy. Watching prices and drop alerts work without it.",
      "check": lambda: bool(hub.API_KEY)},
 ]
 TAP_ONLY = ("approve_buy",)

@@ -299,7 +299,7 @@ async function setupFaces(browser) {
       });
       const want = c.items;
       const good = r.h === 'Set up ' + c.title && r.items.length === want.length && r.items.every((it, i) => it.mark && it.why && it.cls === (want[i].ok ? 'ok' : want[i].optional ? 'opt' : 'no'))
-        && r.btn === 'Set this up with Hermes' && JSON.stringify(r.body) === '["g-hdr","g-su"]' && r.blocked && r.state === null && /vault card/.test(r.note) && !/undefined|null|NaN|Traceback|error/i.test(r.text);
+        && r.btn === 'Set this up with Hermes' && JSON.stringify(r.body) === '["g-hdr","g-su"]' && r.blocked && r.state === null && /Hermes settings, never into the chat/.test(r.note) && !/undefined|null|NaN|Traceback|error/i.test(r.text);
       if (!good) problems.push(`${tag}: ${JSON.stringify(r).slice(0, 500)}`);
       await measure(p, tag, problems, `setup-${name}-${vtag(width, dark)}`);
       if (width === 375 && !dark) {
@@ -307,7 +307,7 @@ async function setupFaces(browser) {
         const s = await p.evaluate(() => ({ sent: window.__sent || [], opts: window.__opts || [], toast: (document.querySelector('.g-toast') || {}).textContent }));
         const t = s.sent[0] || '';
         const firstMissing = want.find(i => !i.ok).label;
-        if (!(s.sent.length === 1 && t.length <= 480 && t.includes('card_setup app: ' + name) && t.includes(firstMissing.slice(0, 20)) && t.includes('references/setup.md') && t.includes('card_vault') && /never typed in chat/.test(t)
+        if (!(s.sent.length === 1 && t.length <= 480 && t.includes('card_setup app: ' + name) && t.includes(firstMissing.slice(0, 20)) && t.includes('references/setup.md') && t.includes('plugin settings') && /never typed in chat/.test(t)
           && s.opts[0] && s.opts[0].hidden === true && /walk you through/.test(s.toast))) problems.push(`${tag}: the setup turn is wrong: ${JSON.stringify(s)}`);
       }
       await p.context().close();

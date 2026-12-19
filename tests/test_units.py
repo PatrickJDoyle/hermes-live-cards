@@ -61,7 +61,7 @@ class TestNothingBlocksTheLoop(unittest.TestCase):
         """Static guard: the patterns the reviews found (sync sqlite / os.walk / read_bytes inside a coroutine)."""
         import ast
         bad = []
-        for f in [REPO / "cardhub" / "hub.py"] + sorted((REPO / "cardhub" / "apps").glob("*.py")):
+        for f in [REPO / "plugin" / "companion" / "hub.py"] + sorted((REPO / "plugin" / "companion" / "apps").glob("*.py")):
             tree = ast.parse(f.read_text())
             for fn in ast.walk(tree):
                 if not isinstance(fn, ast.AsyncFunctionDef):
@@ -89,7 +89,7 @@ class TestNothingBlocksTheLoop(unittest.TestCase):
         import ast
         HANDS = ("_io", "off_loop", "run_in_executor", "to_thread", "_cold")      # what hands work to a worker thread (or asserts it is off the loop)
         problems = []
-        for f in [REPO / "cardhub" / "hub.py"] + sorted((REPO / "cardhub" / "apps").glob("*.py")) + sorted((REPO / "cardhub" / "voice").glob("*.py")):
+        for f in [REPO / "plugin" / "companion" / "hub.py"] + sorted((REPO / "plugin" / "companion" / "apps").glob("*.py")) + sorted((REPO / "plugin" / "companion" / "voice").glob("*.py")):
             tree = ast.parse(f.read_text())
             allowed = self.OFF_LOOP_ONLY.get(f.name, set())
             parents = {c: p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
@@ -218,9 +218,7 @@ class TestBrowserDiscovery(unittest.TestCase):
             self.assertNotIn("remote.example.com", json.dumps(takeover._discover()), "only loopback endpoints are ever used")
         finally:
             os.environ.pop("BROWSER_CDP_URL", None)
-        self.assertTrue(takeover._same_origin("https://a.example", "https://a.example/login"))
-        self.assertFalse(takeover._same_origin("https://a.example", "https://evil.a.example"))
-        self.assertFalse(takeover._same_origin("https://a.example", "http://a.example"))
+        self.assertFalse(hasattr(takeover, "vault_fill"), "1.3: the takeover card reads nothing out of Hermes' vault")
 
 
 class FakeRequest:
@@ -232,10 +230,32 @@ class FakeRequest:
         return ("decision", self.request_id, choice)
 
 
+SECRETS = {}       # what the fake agent.secret_scope.get_secret answers (Hermes' own, per agent, in real life)
+
+
+def fake_secret_scope():
+    """Stand-in for Hermes' public agent.secret_scope module: the plugin's only route to a secret."""
+    import types
+    if "agent.secret_scope" not in sys.modules:
+        agent = sys.modules.get("agent") or types.ModuleType("agent")
+        scope = types.ModuleType("agent.secret_scope")
+        scope.get_secret = lambda name, default=None: SECRETS.get(name, default)
+        agent.secret_scope = scope
+        sys.modules.setdefault("agent", agent); sys.modules["agent.secret_scope"] = scope
+    return SECRETS
+
+
 class FakeCtx:
-    def __init__(self):
-        self.tools, self.hooks, self.transports, self.cards = {}, {}, {}, []
+    def __init__(self, settings=None):
+        self.tools, self.hooks, self.transports, self.cards, self.skills = {}, {}, {}, [], {}
+        self.settings = dict(settings or {})
         self.card_result = {"ok": True, "card_id": "x", "status": "queued"}
+
+    def get_config(self, key, default=None):          # plugins.entries.live-cards.settings.<key>
+        return self.settings.get(key, default)
+
+    def register_skill(self, name, path):
+        self.skills[name] = path
 
     def register_tool(self, name, toolset, schema, handler, **kw):
         self.tools[name] = (handler, schema)
@@ -257,10 +277,10 @@ class TestPlugin(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.hub = Hub(apps={"takeover": True})
-        os.environ["CARDHUB_CONFIG"] = str(cls.hub.cfg_path)
+        fake_secret_scope()
         spec = importlib.util.spec_from_file_location("live_cards_plugin", REPO / "plugin" / "__init__.py")
         cls.P = importlib.util.module_from_spec(spec); spec.loader.exec_module(cls.P)
-        cls.ctx = FakeCtx(); cls.P.register(cls.ctx)
+        cls.ctx = FakeCtx({"companion_config": str(cls.hub.cfg_path)}); cls.P.register(cls.ctx)
 
     @classmethod
     def tearDownClass(cls):
@@ -268,6 +288,54 @@ class TestPlugin(unittest.TestCase):
 
     def tool(self, name, **params):
         return json.loads(self.ctx.tools[name][0](params))
+
+    def test_one_release_number_everywhere(self):
+        """plugin.yaml, the plugin and the companion it ships are one release (the companion is set up from it)."""
+        import re
+        y = re.search(r"^version:\s*([0-9.]+)\s*$", (REPO / "plugin" / "plugin.yaml").read_text(), re.M).group(1)
+        hub_v = re.search(r'^VERSION = "([0-9.]+)"', (REPO / "plugin" / "companion" / "hub.py").read_text(), re.M).group(1)
+        self.assertEqual((y, self.P.VERSION, hub_v), (y, y, y))
+
+    def test_skill_is_registered_from_the_plugin(self):
+        self.assertEqual(set(self.ctx.skills), {"live-cards"})
+        self.assertTrue(Path(self.ctx.skills["live-cards"]).read_text().startswith("---\nname: live-cards"))
+        self.assertNotIn("{{", "".join(p.read_text() for p in (REPO / "plugin" / "skills").rglob("*.md")), "no install-time templating")
+
+    def test_nothing_reads_a_dotenv_or_the_vault_back(self):
+        """Catalog rule 11: secrets come through Hermes (get_secret), never from .env, and nothing reads the vault back."""
+        import re
+        for f in (REPO / "plugin").rglob("*"):
+            if f.suffix not in (".py", ".sh") or "__pycache__" in f.parts:
+                continue
+            code = "\n".join(l for l in f.read_text().splitlines() if not l.lstrip().startswith("#"))
+            self.assertIsNone(re.search(r"""open\([^)]*\.env\b|["'/]\.env["']|\$HERMES_HOME/\.env|sed .*\.env""", code), f"{f} reads a .env file")
+            self.assertNotIn("resolve_secret", code, f"{f} reads a secret back out of Hermes' vault")
+
+    def test_secrets_reach_the_card_service_only_through_hermes(self):
+        """Declared secrets are read with get_secret inside Hermes and handed to the card service in memory: the API
+        key turns background runs on, a token turns its card's requirement green, and nothing is echoed back."""
+        P = self.P
+        self.assertFalse(self.hub.admin("/health")[1]["api"])
+        SECRETS.update({"API_SERVER_KEY": "k-from-hermes", "LIVE_CARDS_ELEVENLABS_API_KEY": "el-from-hermes",
+                        "LIVE_CARDS_TWILIO_AUTH_TOKEN": "tw-token", "TELEGRAM_BOT_TOKEN": "123:abc", "NOT_DECLARED": "x"})
+        try:
+            P._state["pushed"] = ""
+            self.tool("card_setup", action="list")                    # any tool call runs inside the turn's secret scope
+            self.assertTrue(wait_for(lambda: self.hub.admin("/health")[1]["api"], timeout=10), "the API key arrived")
+            st, d = self.hub.admin("/api/plugin/secrets", {"values": {"API_SERVER_KEY": "k-from-hermes", "NOT_DECLARED": "x"}})
+            self.assertEqual((st, d["names"]), (200, ["API_SERVER_KEY"]), "only declared names are kept, and no value comes back")
+            self.assertEqual(self.hub.anon("/api/plugin/secrets", {"values": {"API_SERVER_KEY": "evil"}})[0], 403, "admin only")
+            P._state["pushed"] = ""
+            self.tool("card_setup", action="list")
+            st = self.tool("card_setup", action="status", app="calls")
+            req = {r["id"]: r for r in st["requires"]}
+            self.assertTrue(req["elevenlabs"]["ok"]); self.assertFalse(req["twilio"]["ok"], "Twilio also needs its Account SID")
+            self.assertNotIn("el-from-hermes", json.dumps(st)); self.assertNotIn("el-from-hermes", (self.hub.tmp / "hub.log").read_text())
+            self.assertNotIn("123:abc", json.dumps(self.hub.cfg_path.read_text()), "the bot token is never handed over or stored")
+        finally:
+            SECRETS.clear(); P._state["pushed"] = ""
+            self.tool("card_setup", action="list")
+        self.assertTrue(wait_for(lambda: not self.hub.admin("/health")[1]["api"], timeout=10), "removed in Hermes: gone here too")
 
     def test_manifest_matches_what_is_registered(self):
         text = (REPO / "plugin" / "plugin.yaml").read_text()
@@ -325,7 +393,7 @@ class TestPlugin(unittest.TestCase):
         nonce = next(c for c in self.hub.poll("cards")["state"]["cards"] if c["name"] == "calls")["confirm"]["nonce"]
         self.assertEqual(self.hub.act("cards", "setup_reject", {"app": "calls", "nonce": nonce})[0], 200)
         bad = self.tool("card_setup", action="set", app="calls", values={"auth_token": "s3cret"})
-        self.assertFalse(bad["success"]); self.assertIn("vault card", bad["error"])
+        self.assertFalse(bad["success"]); self.assertIn("plugins config live-cards", bad["error"])
         self.assertFalse(self.tool("card_setup", action="enable", app="takeover")["success"], "takeover is never switchable from a tool")
         self.assertFalse(self.tool("card_setup", action="disable", app="inbox")["success"])
         # an extra: off -> show_card explains, enable -> it opens, the agent may add a watch but can never approve
@@ -378,9 +446,15 @@ class TestPlugin(unittest.TestCase):
         self.assertFalse(hasattr(P, "BROWSER_WRITE") or hasattr(P, "BROWSER_READ"), "the dead legacy name lists are gone")
         for dead in ("browser_press", "browser_scroll", "browser_back", "browser_fill", "browser_get_images", "browser_screenshot"):
             self.assertNotIn(dead, P.BROWSER_TOOLS)
-        self.assertTrue(P.fenced_tool("browser_something_new"), "an unknown browser_* tool is fenced, not waved through")
-        self.assertTrue(P.fenced_tool("mcp__playwright__browser_click")); self.assertFalse(P.fenced_tool("mcp__gmail__search_threads"))
-        self.assertFalse(P.fenced_tool("terminal"))
+        # exact names only: no prefix or pattern decides. Another browser tool is fenced when the owner names it.
+        self.assertFalse(hasattr(P, "_MCP_BROWSER"), "no name patterns")
+        self.assertFalse(P.fenced_tool("browser_something_new")); self.assertFalse(P.fenced_tool("mcp__playwright__browser_click"))
+        self.ctx.settings["takeover_fenced_tools"] = ["mcp__playwright__browser_click"]
+        try:
+            self.assertTrue(P.fenced_tool("mcp__playwright__browser_click")); self.assertFalse(P.fenced_tool("mcp__playwright__browser_type"))
+        finally:
+            self.ctx.settings.pop("takeover_fenced_tools")
+        self.assertFalse(P.fenced_tool("mcp__gmail__search_threads")); self.assertFalse(P.fenced_tool("terminal"))
 
     def test_browser_fence_blocks_every_agent_browser_tool_while_the_user_holds_control(self):
         P = self.P
@@ -397,15 +471,17 @@ class TestPlugin(unittest.TestCase):
         self.assertTrue(wait_for(lambda: P.fence_active(), timeout=40), "plugin never learned the fence went up")
         r = hook(tool_name="browser_exec", args={"code": "click()"})
         self.assertEqual(r["action"], "block"); self.assertIn("takeover", r["message"])
+        self.ctx.settings["takeover_fenced_tools"] = ["mcp__playwright__browser_click", "camofox_click"]
         for name in ("browser_exec", "browser_cdp", "browser_vault", "browser_dialog", "drive_preview", "computer_use",
-                     "browser_snapshot", "browser_vision", "browser_navigate", "browser_future_tool"):
+                     "mcp__playwright__browser_click", "camofox_click"):
             got = hook(tool_name=name, args={}, session_id="s1", task_id="t1", tool_call_id="c1")
             self.assertEqual((got or {}).get("action"), "block", f"{name} must be blocked while the user drives (1.1.0 let it through)")
             self.assertTrue(got["message"], "Hermes ignores a block without a message")
-        for name in ("terminal", "desktop_preview", "annotate_preview", "read_file", "card_takeover"):
+        for name in ("terminal", "desktop_preview", "annotate_preview", "read_file", "card_takeover", "mcp__playwright__browser_type"):
             self.assertIsNone(hook(tool_name=name, args={}), name)
+        self.ctx.settings.pop("takeover_fenced_tools")
         # the takeover card's own controls belong to the user: the agent (admin key) can't hand the browser back to itself
-        for a in ("handback", "giveup", "tap", "text", "key", "vault_fill"):
+        for a in ("handback", "giveup", "tap", "text", "key"):
             self.assertEqual(self.hub.admin(f"/k/takeover/act/{a}", {})[0], 403, a)
         self.assertTrue(P.fence_active())
         self.assertEqual(self.hub.act("takeover", "handback")[0], 200)
@@ -420,22 +496,28 @@ class TestPlugin(unittest.TestCase):
         refuses everything that is not on the read-only allowlist, whatever the emails talked the model into."""
         P, hook = self.P, self.ctx.hooks["pre_tool_call"]
         ro = P.RO_PREFIX + "0123456789abcdef"
-        allowed = ["mcp__gmail__search_threads", "mcp__gmail__get_message", "mcp__gmail__list_labels", "mcp__composio__GMAIL_FETCH_EMAILS",
-                   "connectors__gmail__list_messages", "mcp__mail__readMessage"]
-        refused = ["mcp__gmail__send_message", "mcp__gmail__reply", "mcp__gmail__create_draft", "mcp__gmail__trash_thread", "mcp__gmail__label_thread",
-                   "mcp__gmail__update_message_labels", "mcp__gmail__forward", "mcp__composio__GMAIL_SEND_EMAIL", "mcp__composio__GMAIL_DELETE_MESSAGE",
-                   "connectors__gmail__send", "mcp__gmail__list_drafts_and_send", "mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL", "mcp__gmail__getOrCreateLabel",
-                   "terminal", "execute_code", "write_file", "read_file", "patch", "delegate_task", "browser_exec", "send_message", "memory", "cronjob",
-                   "card_draft", "card_run", "web_search", ""]
-        for name in allowed:
-            self.assertIsNone(hook(tool_name=name, args={}, session_id=ro, task_id=ro), f"{name} should be allowed")
-        for name in refused:
-            r = hook(tool_name=name, args={}, session_id=ro, task_id=ro)
-            self.assertEqual((r or {}).get("action"), "block", f"{name} must be refused in a read-only run")
-            self.assertIn("read-only", r["message"])
-        self.assertEqual(hook(tool_name="mcp__gmail__send_message", args={}, session_id="other", task_id=ro)["action"], "block", "task_id alone marks it too")
-        self.assertIsNone(hook(tool_name="mcp__gmail__send_message", args={}, session_id="agent:main:dm:1", task_id="t"), "an ordinary chat is not touched")
-        # the owner can allow one exact tool name in config.json, and nothing else opens with it
+        self.assertEqual(P.RO_TOOLS, frozenset({"skills_list", "skill_view"}), "the built-in read-only list is explicit and tiny")
+        self.ctx.settings["read_only_tools"] = ["mcp__gmail__search_threads", "mcp__gmail__get_message", "mcp__composio__GMAIL_FETCH_EMAILS"]
+        try:
+            allowed = ["mcp__gmail__search_threads", "mcp__gmail__get_message", "mcp__composio__GMAIL_FETCH_EMAILS", "skill_view", "skills_list"]
+            # everything not named exactly is refused, however harmless its name sounds: no verbs, no prefixes
+            refused = ["mcp__gmail__list_labels", "connectors__gmail__list_messages", "mcp__mail__readMessage", "mcp__gmail__search_threads2",
+                       "MCP__GMAIL__SEARCH_THREADS", "mcp__gmail__send_message", "mcp__gmail__reply", "mcp__gmail__create_draft",
+                       "mcp__gmail__trash_thread", "mcp__composio__GMAIL_SEND_EMAIL", "mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL",
+                       "terminal", "execute_code", "write_file", "read_file", "patch", "delegate_task", "browser_exec", "send_message",
+                       "memory", "cronjob", "card_draft", "card_run", "web_search", "a_tool_nobody_has_heard_of", ""]
+            for name in allowed:
+                self.assertIsNone(hook(tool_name=name, args={}, session_id=ro, task_id=ro), f"{name} should be allowed")
+            for name in refused:
+                r = hook(tool_name=name, args={}, session_id=ro, task_id=ro)
+                self.assertEqual((r or {}).get("action"), "block", f"{name} must be refused in a read-only run")
+                self.assertIn("read-only", r["message"])
+            self.assertEqual(hook(tool_name="mcp__gmail__send_message", args={}, session_id="other", task_id=ro)["action"], "block", "task_id alone marks it too")
+            self.assertIsNone(hook(tool_name="mcp__gmail__send_message", args={}, session_id="agent:main:dm:1", task_id="t"), "an ordinary chat is not touched")
+        finally:
+            self.ctx.settings.pop("read_only_tools")
+        self.assertEqual(hook(tool_name="mcp__gmail__search_threads", args={}, session_id=ro)["action"], "block", "unlisted again: refused")
+        # the older place still works: exact names in the card service's config.json, and nothing else opens with them
         self.assertTrue(P._ro_allowed("gmail_cli_search", {"email": {"read_tools": ["gmail_cli_search"]}}))
         self.assertFalse(P._ro_allowed("gmail_cli_send", {"email": {"read_tools": ["gmail_cli_search"]}}))
         # a broken config must not open the gate (a hook that raises does not block in Hermes)
@@ -463,7 +545,7 @@ class TestPlugin(unittest.TestCase):
         finally:
             os.environ.pop("HERMES_PLUGIN_HOST_PROCESS", None)
         self.assertTrue(H.HOST_ISOLATED)
-        ctx = HostCtx()
+        ctx = HostCtx({"companion_config": str(self.hub.cfg_path)})
         before = set(threading.enumerate())
         H.register(ctx)                                  # must not raise
         mine = [t for t in threading.enumerate() if t not in before]

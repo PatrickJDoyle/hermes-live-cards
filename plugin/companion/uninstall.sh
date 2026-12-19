@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Hermes Live Cards uninstaller: stops and removes the service, the tailscale serve port, the plugin, the skill
-# and the install dir. Hermes itself and everything else under HERMES_HOME are left alone.
+# Hermes Live Cards: remove the companion card service. Stops and removes the service, the tailscale serve port and
+# the service's folder. The live-cards plugin is Hermes' to remove (`hermes plugins remove live-cards`): this script
+# never touches it, Hermes' config or anything else under HERMES_HOME.
 #
-#   uninstall.sh               # remove everything cardhub installed
+#   uninstall.sh               # remove everything setup.sh installed
 #   uninstall.sh --keep-data   # keep config.json (your keys), cards/, out/ and data/ for a later re-install
 #   uninstall.sh --dir DIR     # install dir (default: the folder this script is in, else ~/.hermes/cardhub)
 set -euo pipefail
@@ -30,9 +31,7 @@ fi
 read_json() { python3 -c 'import json,sys;v=json.load(open(sys.argv[1])).get(sys.argv[2]);print("" if v is None else v)' "$DIR/install.json" "$1"; }
 NAME="$(read_json name)"; SERVICE="$(read_json service)"; UNIT="$(read_json unit)"
 TS_PORT="$(read_json ts_port)"; TS="$(read_json tailscale)"; SKILL_DIR="$(read_json skill_dir)"
-PLUGIN_DIR="$(read_json plugin_dir)"; HBIN="$(read_json hermes_bin)"; HHOME="$(read_json hermes_home)"
-RUN_AS="$(read_json run_as)"; RUN_AS="${RUN_AS:-$(id -un)}"
-HHOME="${HHOME:-${HERMES_HOME:-$HOME/.hermes}}"
+HBIN="$(read_json hermes_bin)"
 [ -n "$NAME" ] || die "install.json has no service name"
 
 case "$SERVICE" in
@@ -56,32 +55,10 @@ if [ "$TS" = True ] && [ -n "$TS_PORT" ]; then
   fi
 fi
 
-if [ -n "$SKILL_DIR" ] && [ -f "$SKILL_DIR/SKILL.md" ]; then
-  say "Removing skill $SKILL_DIR"
+# Releases before 1.3 copied the skill into Hermes' skills folder (install.json "skill_dir"): that copy was ours.
+if [ -n "$SKILL_DIR" ] && [ -f "$SKILL_DIR/SKILL.md" ] && grep -q '^name: live-cards' "$SKILL_DIR/SKILL.md"; then
+  say "Removing the old copy of the skill at $SKILL_DIR"
   rm -rf "$SKILL_DIR"
-fi
-
-if [ -n "$PLUGIN_DIR" ] && [ -f "$PLUGIN_DIR/plugin.yaml" ]; then
-  say "Removing the Hermes plugin $PLUGIN_DIR"
-  # Disable it in the Hermes that install.sh enabled it in: as that Hermes' owner, with their HOME and HERMES_HOME.
-  # (Run as root via sudo, a bare `hermes plugins disable` would edit root's Hermes and leave the owner's enabled.)
-  OWNER_HOME="$(getent passwd "$RUN_AS" 2>/dev/null | cut -d: -f6 || true)"; OWNER_HOME="${OWNER_HOME:-$HOME}"
-  DISABLE=(env HERMES_HOME="$HHOME" HOME="$OWNER_HOME" timeout 60 "$HBIN" plugins disable live-cards)
-  HOW="HERMES_HOME=$HHOME $HBIN plugins disable live-cards"
-  if [ "$(id -un)" = "$RUN_AS" ]; then :
-  elif [ "$(id -u)" = 0 ] && command -v runuser >/dev/null; then DISABLE=(runuser -u "$RUN_AS" -- "${DISABLE[@]}")
-  elif command -v sudo >/dev/null; then DISABLE=(sudo -n -u "$RUN_AS" "${DISABLE[@]}")
-  else DISABLE=(); fi
-  [ "$(id -un)" = "$RUN_AS" ] || HOW="sudo -u $RUN_AS -H $HOW"
-  if [ -z "$HBIN" ] || [ ! -x "$HBIN" ]; then
-    warn "hermes binary '$HBIN' not found: live-cards is still listed as enabled in $RUN_AS's Hermes. To clear it: $HOW"
-  elif [ "${#DISABLE[@]}" = 0 ] || ! "${DISABLE[@]}" </dev/null >/dev/null 2>&1; then
-    warn "Couldn't disable the plugin as '$RUN_AS' (the user it was enabled for). To clear it, run: $HOW"
-  else
-    say "Disabled live-cards in $RUN_AS's Hermes ($HHOME)"
-  fi
-  rm -rf "$PLUGIN_DIR"
-  warn "If you set 'security.approval.transport: live-cards' in Hermes' config, remove that line too."
 fi
 
 if [ "$KEEP" = 1 ]; then
@@ -92,4 +69,6 @@ else
   case "$DIR" in /|"$HOME"|"$HOME/"|*/.hermes|*/.hermes/) die "refusing to delete $DIR" ;; esac
   rm -rf "$DIR"
 fi
-say "Hermes Live Cards is uninstalled."
+say "The Hermes Live Cards card service is removed."
+say "The live-cards plugin itself is still in Hermes. To remove it too: ${HBIN:-hermes} plugins remove live-cards"
+warn "If you set 'security.approval.transport: live-cards' in Hermes' config, remove that line too."

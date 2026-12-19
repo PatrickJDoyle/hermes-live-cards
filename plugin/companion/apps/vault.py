@@ -1,13 +1,16 @@
-"""Vault card: one-shot, tailnet-only form inside the chat that saves a login / API token / payment card
-into the Hermes vault, so the secret never passes through the chat transcript.
+"""Vault card: one-shot, tailnet-only form inside the chat that saves a website login or a payment card into the
+Hermes vault, so the secret never passes through the chat transcript. Write-only: nothing here reads a secret back.
 
 Flow: agent opens one (POST /x/vault/open, admin) -> fresh card (cid vault_<hex>) carrying its own scoped
 card token plus a single-use form token, TTL 30 min -> the user types in the card -> POST
 /x/vault/submit/<cid> (card token + X-Vault-Token) -> vault_io.py via STDIN, run with the Hermes agent's own
 python -> card shows "Saved", form token burned, card file rewritten without it.
 If this Hermes install has no vault module, the save fails cleanly and the card says so.
-Kinds: login (username + password, typed twice), secret (an API token or private link: pasted once; give
-`identifier_label` to also ask for the id that goes with it, e.g. "Account SID"), payment (a card).
+Kinds: login (username + password, typed twice), payment (a card). API tokens and private links that a card needs
+are not saved here: they are the live-cards plugin's own Hermes settings (hermes plugins config live-cards), which the
+plugin reads with get_secret and hands to this service.
+Saving goes through Hermes' own vault module (agent.vault_store.VaultStore.add_item), run with Hermes' python. That
+class is not on Hermes' public plugin API list yet; there is no public "save to vault" route for a plugin.
 Secrets are never logged, never written to events/meta, never in argv.
 """
 import asyncio, json, secrets, time
@@ -20,7 +23,7 @@ CARD_HTTP = ("submit/",)
 TTL = 1800
 TIER = "core"
 TITLE = "Vault"
-BLURB = "Type a password, token or payment card into a one-shot form. It never passes through the chat."
+BLURB = "Type a password or payment card into a one-shot form. It never passes through the chat."
 OPEN = False
 _LOCK = asyncio.Lock()
 SETTINGS = []   # nothing about a vault form is adjustable from the card; it still gets the shared defaults
@@ -36,7 +39,7 @@ def _burn(cid, phase, **kw):
     return m
 
 
-vault_io = hub.vault_io      # the one runner of vault_io.py lives in the hub (apps resolve their API tokens through it)
+vault_io = hub.vault_io      # the one runner of vault_io.py lives in the hub (save and the metadata list only)
 
 
 async def state(cid, m):
@@ -59,17 +62,19 @@ async def act(cid, action, body):
 async def _open(req):
     b = await req.json() if req.can_read_body else {}
     kind = b.get("kind") or "login"
-    if kind not in ("login", "secret", "payment"):
-        raise web.HTTPBadRequest(text="kind must be login|secret|payment")
+    if kind == "secret":
+        raise web.HTTPBadRequest(text="API tokens and private links aren't saved in a vault card any more: the user enters them in "
+                                      "Hermes' plugin settings (hermes plugins config live-cards). See card_setup status.")
+    if kind not in ("login", "payment"):
+        raise web.HTTPBadRequest(text="kind must be login|payment")
     origin = str(b.get("origin") or "").strip()[:300]
     if kind != "payment" and not origin.startswith(("https://", "http://")):
-        raise web.HTTPBadRequest(text="origin (https://...) required for login/secret")
+        raise web.HTTPBadRequest(text="origin (https://...) required for a login")
     cid = f"vault_{secrets.token_hex(6)}"
     tok = secrets.token_urlsafe(24)
     hub.save_meta(cid, {"id": cid, "kind": "vault", "title": "Save to vault", "phase": "waiting", "created": time.time(),
                         "template": "vault.html", "expires": time.time() + TTL, "token": tok, "vkind": kind, "origin": origin,
-                        "label": str(b.get("label") or origin or "Card")[:80],
-                        "id_label": str(b.get("identifier_label") or "").strip()[:40] if kind == "secret" else ""})
+                        "label": str(b.get("label") or origin or "Card")[:80], "id_label": ""})
     path = hub.write_card(cid, "vault.html", extra={"vtok": tok})
     hub.upd(cid, card=path)
     return web.json_response({"id": cid, "card": path, "expires_in": TTL})
@@ -93,18 +98,16 @@ async def _submit(req, cid):
     except ValueError:
         return web.json_response({"ok": False, "error": "Bad request."}, status=400)
     kind = m["vkind"]
-    if kind in ("login", "secret"):
-        # a login is typed, so it is typed twice; a token or link is pasted, so once is enough
+    if kind == "secret":        # a form opened by an older version: tokens are Hermes plugin settings now
+        return web.json_response({"ok": False, "error": "Tokens aren't saved here any more. Ask Hermes how to set it up."}, status=410)
+    if kind == "login":
+        # a login is typed, so it is typed twice
         if not f.get("password") or not isinstance(f["password"], str):
             return web.json_response({"ok": False, "error": "Nothing was entered."})
-        if kind == "login" and f.get("password") != f.get("password2"):
+        if f.get("password") != f.get("password2"):
             return web.json_response({"ok": False, "error": "The two entries don't match."})
-        ident = str(f.get("identifier") or "").strip()[:200] if (kind == "login" or m.get("id_label")) else ""
-        if m.get("id_label") and not ident:
-            return web.json_response({"ok": False, "error": f"Enter the {m['id_label']}."})
-        # an API token is filed under its own reserved address, never as a website login (hub.api_origin says why)
-        payload = {"kind": kind, "origin": hub.api_origin(m["origin"]) if kind == "secret" else m["origin"],
-                   "label": ("API token: " if kind == "secret" else "") + m["label"], "identifier": ident, "password": f["password"]}
+        ident = str(f.get("identifier") or "").strip()[:200]
+        payload = {"kind": "login", "origin": hub.norm_origin(m["origin"]), "label": m["label"], "identifier": ident, "password": f["password"]}
         if not payload["origin"]:
             return web.json_response({"ok": False, "error": "That site address isn't valid."})
     else:

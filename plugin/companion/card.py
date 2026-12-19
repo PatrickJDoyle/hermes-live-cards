@@ -29,7 +29,6 @@
   card.py takeover open [--match "<part of the url>"] [--reason "<what the user must do>"]
   card.py takeover wait [--since N] [--timeout 900]   -> HANDBACK | GIVEUP | TIMEOUT
 
-  card.py tg-send <id> ["text"] ["Button label"] [--chat ID]   -> the card as a button in Telegram (Hermes' own bot)
 
 Talks only to 127.0.0.1:<port> with the admin key from config.json (which never appears in any card).
 """
@@ -214,9 +213,9 @@ def main():
                     print(acts[-1]["action"].upper()); return
                 since = r.get("n", since)
             print("TIMEOUT"); sys.exit(1)
-    elif x.cmd == "tg-send":
-        r = call("/api/tg/send", {"id": x.id, "text": x.text, "button": x.button, "chat": x.chat})
-        print(f"SENT to Telegram chat {r['chat']}: {r['url']}")
+    elif x.cmd == "tg-send":      # the bot token stays inside Hermes: only the plugin's card_telegram tool can send
+        sys.exit("tg-send: sending to Telegram needs Hermes' bot token, which only the live-cards plugin reads (inside "
+                 "Hermes). Ask Hermes to send the card to Telegram (its card_telegram tool).")
 
 
 if __name__ == "__main__":

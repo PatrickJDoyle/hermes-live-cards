@@ -90,11 +90,11 @@ class TestTapOnlyAudit(unittest.TestCase):
 
     def test_every_outside_world_action_is_tap_only_and_none_is_an_agent_action(self):
         hub, _ = load()
-        sys.path.insert(0, str(REPO / "cardhub"))
+        sys.path.insert(0, str(REPO / "plugin" / "companion"))
         import importlib
         want = {"calls": {"dial", "takeover", "answer", "tell"}, "draft": {"send"}, "deploys": {"approve"}, "prices": {"approve_buy"},
                 "update": {"approve"}, "health": {"approve", "fix", "trust_host"}, "routines": {"run", "pause", "resume"},
-                "takeover": {"handback", "giveup", "tap", "text", "key", "scroll", "back", "reload", "vault_fill", "vault_list", "tab", "browser", "phone"}}
+                "takeover": {"handback", "giveup", "tap", "text", "key", "scroll", "back", "reload", "tab", "browser", "phone"}}
         for name, acts in want.items():
             mod = importlib.import_module(f"apps.{name}")
             tap = set(getattr(mod, "TAP_ONLY", ()))
@@ -126,7 +126,8 @@ class TestTapOnlyAudit(unittest.TestCase):
 
 
 class TestVaultKindsAndRotation(unittest.TestCase):
-    """Items 5, 6, 11: an API token has its own kind, is bound to its exact origin, and the newest one wins."""
+    """Items 5, 6, 11: an API token comes from Hermes (handed over by the plugin), is only sent to its provider, and a
+    rotated one wins at once. A website login in the vault is never used as a token: nothing reads the vault back."""
 
     @classmethod
     def setUpClass(cls):
@@ -154,18 +155,16 @@ class TestVaultKindsAndRotation(unittest.TestCase):
         self.assertNotIn("Bearer my-website-password", self.seen)
 
     def test_2_the_newest_token_wins_after_a_rotation(self):
-        self.assertTrue(self.hub.save_secret(self.gh.url, "token-OLD")[1]["ok"])
+        st, d = self.hub.admin("/x/vault/open", {"kind": "secret", "origin": self.gh.url, "label": "GitHub"})
+        self.assertEqual(st, 400, "tokens aren't vault cards any more"); self.assertIn("plugins config live-cards", d)
+        self.assertEqual(self.hub.hand_secrets({"LIVE_CARDS_GITHUB_TOKEN": "token-OLD"})[0], 200)
         self.assertTrue(wait_for(self.ready))
         self.hub.act("deploys", "refresh")
         self.assertEqual(self.seen[-1], "Bearer token-OLD")
-        time.sleep(0.05)
-        self.assertTrue(self.hub.save_secret(self.gh.url, "token-NEW")[1]["ok"])          # rotated: saved again
+        self.assertEqual(self.hub.hand_secrets({"LIVE_CARDS_GITHUB_TOKEN": "token-NEW"})[0], 200)          # rotated in Hermes
         self.hub.act("deploys", "refresh")
-        self.assertEqual(self.seen[-1], "Bearer token-NEW", "get_secret returned the oldest match in 1.1.0")
-        recs = [r for r in self.hub.vault() if r["secret"]["password"].startswith("token-")]
-        self.assertEqual(len(recs), 2)
-        self.assertTrue(all(r["kind"] == "login" and r["origin"].endswith(".api-token.invalid") for r in recs),
-                        "filed under a reserved address no page can have: never offered by Fill from vault")
+        self.assertEqual(self.seen[-1], "Bearer token-NEW")
+        self.assertFalse([r for r in self.hub.vault() if r["secret"]["password"].startswith("token-")], "nothing went into the vault")
 
     def test_3_a_token_is_never_sent_to_a_different_site(self):
         # the user is talked into confirming a new Coolify address: the GitHub token still goes nowhere else
@@ -186,12 +185,7 @@ class TestVaultKindsAndRotation(unittest.TestCase):
         for bad in ("https://good.example@evil.example", "https://user:pw@shop.example", "ftp://shop.example", "javascript:alert(1)", "shop.example",
                     "https://shop.example:99999", ""):
             self.assertEqual(n(bad), "", bad)
-        a = hub.api_origin("https://api.example.com")
-        self.assertRegex(a, r"^https://api-example-com-[0-9a-f]{12}\.api-token\.invalid$")
-        self.assertEqual(a, hub.api_origin("https://API.example.com:443/v1"))
-        self.assertNotEqual(a, hub.api_origin("https://api.example.com:8443")); self.assertNotEqual(a, hub.api_origin("http://api.example.com"))
-        self.assertTrue(hub._is_api({"origin": a})); self.assertFalse(hub._is_api({"origin": "https://api.example.com", "identifier": "sam@example.com"}))
-        self.assertTrue(hub._is_api({"origin": "https://api.example.com", "identifier": "token@api.example.com"}), "a 1.1.0 token is still told apart from a login")
+        self.assertFalse(hasattr(hub, "api_origin") or hasattr(hub, "_is_api"), "1.3: no tokens are filed in the vault")
 
 
 class TestSensitiveSetup(unittest.TestCase):
@@ -390,7 +384,7 @@ class TestEmailIsReadOnlyByConstruction(unittest.TestCase):
 class TestSecretsAndStateCache(unittest.TestCase):
     """Item 19."""
 
-    def test_a_live_call_does_not_start_a_new_interpreter_for_every_poll(self):
+    def test_a_live_call_never_reads_the_vault(self):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from test_calls import StubVoice, TW_SECRET, EL_SECRET
         stub = StubVoice()
@@ -402,8 +396,8 @@ class TestSecretsAndStateCache(unittest.TestCase):
             wrap.write_text(f'#!/bin/sh\necho "$2" >> "{log}"\nexec "{sys.executable}" "$@"\n'); wrap.chmod(0o755)
             cfg = json.loads(h.cfg_path.read_text()); cfg["hermes_python"] = str(wrap); h.cfg_path.write_text(json.dumps(cfg))
             h.restart()
-            self.assertTrue(h.save_secret("https://api.twilio.com", TW_SECRET, "ACtest0001")[1]["ok"])
-            self.assertTrue(h.save_secret("https://api.elevenlabs.io", EL_SECRET)[1]["ok"])
+            self.assertEqual(h.hand_secrets({"LIVE_CARDS_TWILIO_ACCOUNT_SID": "ACtest0001", "LIVE_CARDS_TWILIO_AUTH_TOKEN": TW_SECRET,
+                                             "LIVE_CARDS_ELEVENLABS_API_KEY": EL_SECRET})[0], 200)
             st, d = wait_for(lambda: (lambda r: r if r[0] == 200 else None)(h.admin("/x/calls/new", {"to": "+15550123", "brief": "Ask about opening hours."})), timeout=8)
             cid = d["id"]
             self.assertEqual(h.act(cid, "dial", {}), (200, "dialling"))
@@ -413,9 +407,9 @@ class TestSecretsAndStateCache(unittest.TestCase):
             n = len(stub.keys)
             time.sleep(2.0)                                              # ~20 provider polls
             polls = len(stub.keys) - n
-            resolves = log.read_text().split().count("resolve")
+            runs = log.read_text().split()
             self.assertGreater(polls, 10, "the call really is being polled")
-            self.assertLessEqual(resolves, 1, f"{resolves} vault processes for {polls} polls: 1.1.0 started one per poll")
+            self.assertEqual(runs, [], f"{len(runs)} vault processes for {polls} polls: the secret comes from Hermes, in memory")
             self.assertEqual(stub.keys[-1], EL_SECRET)
             stub.done("conv_1")
             self.assertTrue(wait_for(lambda: h.poll(cid)["state"]["status"] == "ended"))

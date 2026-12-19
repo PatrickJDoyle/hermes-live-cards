@@ -14,7 +14,7 @@ BLURB = "One line on what it does."         # shown in the Cards card
 TIER = "extra"                              # core | recommended | extra (default for your own apps: recommended = on)
 REQUIRES = [                                # what the card needs before it can work (optional)
     {"id": "token", "label": "Example API token", "why": "Reads your orders.",       # why: one sentence, shown on the card
-     "how": "Create a read-only token at example.com → Settings → API, save it with card_vault (kind secret, origin https://api.example.com).",
+     "how": "Create a read-only token at example.com → Settings → API. The owner puts it in config.json \"secrets\" on the server.",
      "check": lambda: hub.has_secret("https://api.example.com")},                   # cheap + local; sync or async; bool or (bool, detail)
     {"id": "feed", "label": "News feed", "why": "Adds the news section.", "how": "...",
      "optional": True, "section": "news", "check": lambda: bool(hub.conf("mykind").get("feed"))},
@@ -49,8 +49,8 @@ Rules that keep a card cheap and safe:
 ## Not set up yet
 - While a required `REQUIRES` item is missing, your `state()` is not called: the shared runtime shows the Set up face (a tick or cross and the `why` per item, plus "Set this up with Hermes"). Your entry point must still return the card.
 - An optional item with `"section": "news"` swaps the block marked `data-sec="news"` for a one-line hint. Use `G.missing("feed")` if the template needs to know.
-- Read connection details with `hub.conf("mykind")` at the moment of use (config.json `"mykind": {...}` overlaid by what guided setup saved), never cached at import. Read an API token with `await hub.get_secret(origin)` (kind "api": saved through a vault card with `kind: "secret"`, bound to exactly that origin, never a website login; the newest one wins) → `{"identifier", "password"}` or `None`, at the moment of use. Pass `ttl=<seconds>` only inside a long task that polls (a live call), and call `hub.forget_secrets()` when it ends. Never log it, store it or put it in state.
-- `SETUP` ids containing `key`, `token`, `secret`, `password` or `command` are refused: secrets go through a vault card, and anything the hub would execute stays in `config.json`.
+- Read connection details with `hub.conf("mykind")` at the moment of use (config.json `"mykind": {...}` overlaid by what guided setup saved), never cached at import. Read an API token with `await hub.get_secret(origin)` → `{"identifier", "password"}` or `None`, at the moment of use. Your own app's token comes from the owner's `config.json` → `"secrets": {"https://api.example.com": {"identifier": "", "password": "..."}}` (typed on the server by the owner, never in chat), bound to exactly that origin. The bundled cards' tokens come from Hermes through the live-cards plugin's settings instead. Pass `ttl=<seconds>` only inside a long task that polls (a live call), and call `hub.forget_secrets()` when it ends. Never log it, store it or put it in state.
+- `SETUP` ids containing `key`, `token`, `secret`, `password` or `command` are refused: secrets never go through guided setup, and anything the hub would execute stays in `config.json`.
 - Mark a `SETUP` field `"confirm": True` when its value decides where something goes or who is contacted (a phone number, an account or agent id, a service address). The agent can then only propose it; it is applied by the user's tap on a confirm face that shows the old value next to the new one. A field whose id names an address (`…_url`, `…_base`, `…_host`, `…_endpoint`, `…_webhook`) is treated that way whether you mark it or not.
 - Never write a file yourself from a coroutine or anything it calls. Use `hub.write_private(path, text)` (it returns at once on the event loop and the write happens, in order, on the hub's writer thread) and keep the working copy in memory: do not read a file back that you have just written. Blocking reads go through `await hub.off_loop(fn)`. A test fails on a direct file write in an app.
 - Add a section for your card to the setup guide your agent reads (`references/setup.md`): what it needs, how to get it, which values to save.
@@ -85,10 +85,7 @@ The inbox card never gets your card's token or your payload: it only sees the la
 - `hub.push(text, card=path, kind="mykind", level="failure")`: always `hub.spawn(...)` it. Deliverables settings are applied for you.
 - `hub.spawn(coro, app="myapp")` for background work (cancelled before a reload re-runs `startup()`).
 
-Hot-load without a restart (from the box, admin key in `config.json`):
-```bash
-curl -s -X POST -H "X-Admin-Key: $ADMIN_KEY" 127.0.0.1:{{PORT}}/admin/reload -d '{"app":"myapp","startup":true}'
-```
+Hot-load without a restart: `card_setup {action:"reload"}` (re-reads `config.json` and reloads every app, running each `startup()`). Never call the service's admin routes yourself: the admin key is not yours to read.
 
 ## Template rules
 - Put `<!--GLASS-->` in `<head>` before your `<style>` and `<!--GLASSJS-->` before your `<script>`. That gives you the design layer, the header, the settings face, and the runtime `G`. Wrap your content in `<div class="wrap g-stage"><div class="glass g-card">…</div></div>`. Don't draw your own title bar, "live" chip or "updated" line.

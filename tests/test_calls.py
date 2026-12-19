@@ -188,8 +188,8 @@ class TestHiddenUntilSetUp(unittest.TestCase):
             cf = next(c for c in h.poll("cards")["state"]["cards"] if c["name"] == "calls")["confirm"]
             self.assertEqual([(i["id"], i["old"], i["new"]) for i in cf["items"]], [("agent_id", "", "agent_test1"), ("phone_number_id", "", "phnum_test1")])
             self.assertEqual(h.act("cards", "setup_confirm", {"app": "calls", "nonce": cf["nonce"]}), (200, "saved"))
-            self.assertEqual(h.save_secret("https://api.twilio.com", TW_SECRET, "ACtest0001")[1]["ok"], True)
-            self.assertEqual(h.save_secret("https://api.elevenlabs.io", EL_SECRET)[1]["ok"], True)
+            self.assertEqual(h.hand_secrets({"LIVE_CARDS_TWILIO_ACCOUNT_SID": "ACtest0001", "LIVE_CARDS_TWILIO_AUTH_TOKEN": TW_SECRET,
+                                             "LIVE_CARDS_ELEVENLABS_API_KEY": EL_SECRET})[0], 200)
             c = wait_for(lambda: (lambda x: x if not x["hidden"] else None)(next(c for c in h.poll("cards")["state"]["cards"] if c["name"] == "calls")), timeout=8)
             self.assertEqual((c["hidden"], c["ready"]), (False, True), "no switch to flip: it shows up as a normal core card")
             st, d = h.admin("/x/calls/new", {"to": "+15550123", "brief": "Ask about opening hours."})

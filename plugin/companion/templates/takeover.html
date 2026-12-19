@@ -23,11 +23,6 @@
 .type input{flex:1;min-width:0}
 .keys{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:8px}
 .keys .g-btn{min-width:0;padding:10px 4px;font-size:14px;overflow:hidden;text-overflow:ellipsis}
-.vault{margin-top:8px;padding:10px 12px}
-.vault .vi{display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--g-edge-lo)}
-.vault .vi:first-of-type{border-top:0}
-.vault .vi span{flex:1;min-width:0;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.vault .vi small{display:block;color:var(--mu);font-size:11px}
 .foot{display:flex;gap:8px;margin-top:12px}
 .foot .g-btn{flex:1;padding:13px;min-width:0}
 .note{font-size:11.5px;color:var(--mu);margin-top:8px;line-height:1.4}
@@ -41,15 +36,13 @@
 <div id=live class=hide>
  <div class=bar><div class=g-seg id=bseg></div>
   <button type=button class="g-btn sm" id=phoneb data-a=phone>📱 Phone size</button>
-  <button type=button class="g-btn sm" data-a=reload>↻ Reload</button>
-  <button type=button class="g-btn sm" data-a=vault>🔑 Fill from vault</button></div>
- <div class="vault g-inset hide" id=vault></div>
+  <button type=button class="g-btn sm" data-a=reload>↻ Reload</button></div>
  <div class=tabs id=tabs></div>
  <div class=screen id=scr><div class=wait id=wait>Waiting for the first frame…</div><img id=img alt=""><div class="paused hide" id=paused>▶︎ Paused to save battery. Tap to resume</div><div class=badge><i></i><span id=fps>LIVE</span></div></div>
  <div class=type><input class=g-input id=txt placeholder="Type into the focused field…" autocomplete=off autocapitalize=off autocorrect=off spellcheck=false enterkeyhint=send><button type=button class="g-btn tint" data-a=type>Type</button></div>
  <div class=keys><button type=button class=g-btn data-key=Enter>Enter ⏎</button><button type=button class=g-btn data-key=Backspace>Delete ⌫</button><button type=button class=g-btn data-key=Tab>Next ⇥</button>
   <button type=button class=g-btn data-scroll="-500">Up ↑</button><button type=button class=g-btn data-scroll="500">Down ↓</button><button type=button class=g-btn data-a=back>‹ Back</button></div>
- <div class=note>Tap the screen to click. Swipe up or down on it to scroll. For passwords, use “Fill from vault”: the password goes from the vault to the page on the server and never through this card. Hermes's own browser tools are paused while you hold control.</div>
+ <div class=note>Tap the screen to click. Swipe up or down on it to scroll. For a password, type it here, or hand back and let Hermes fill it from its vault. Hermes's own browser tools are paused while you hold control.</div>
  <div class=foot><button type=button class="g-btn ghost" data-a=giveup>I can't</button><button type=button class="g-btn green" data-a=handback>Done, hand back ✓</button></div>
 </div>
 <div class="done g-inset hide" id=done></div>
@@ -69,15 +62,9 @@ G.on('click','[data-key]',el=>post('key',{key:el.dataset.key}));
 G.on('click','[data-scroll]',el=>post('scroll',{dy:+el.dataset.scroll}));
 G.on('click','[data-tab]',el=>{fn=-1;post('tab',{id:el.dataset.tab})});
 G.on('click','[data-b]',el=>{if(S&&el.dataset.b!==S.browser){fn=-1;$('wait').classList.remove('hide');post('browser',{browser:el.dataset.b})}});
-G.on('click','[data-fill]',async el=>{el.disabled=true;const t=await post('vault_fill',{id:el.dataset.fill});if(t){G.toast(t);$('vault').classList.add('hide')}el.disabled=false});
 G.on('click','[data-a]',async el=>{const a=el.dataset.a;
  if(a==='type')sendText();
  else if(a==='phone'){fn=-1;post('phone',{on:!(S&&S.phone)})}
- else if(a==='vault'){const v=$('vault');if(!v.classList.contains('hide')){v.classList.add('hide');return}
-  v.classList.remove('hide');v.innerHTML='<div class=g-sub>Looking in the vault…</div>';const t=await post('vault_list',{});if(!t){v.classList.add('hide');return}
-  let d={};try{d=JSON.parse(t)}catch(_){}
-  v.innerHTML=d.error?'<div class=g-sub>'+esc(d.error)+'</div>':(d.items||[]).length?(d.items.map(i=>'<div class=vi><span>'+esc(i.label)+(i.hint?'<small>'+esc(i.hint)+'</small>':'')+'</span><button type=button class="g-btn sm tint" data-fill="'+esc(i.id)+'">Fill</button></div>').join(''))
-   :'<div class=g-sub>Nothing in the vault for '+esc(d.host||'this site')+'. Ask Hermes for a vault card to add it.</div>'}
  else if(['reload','back','giveup','handback'].includes(a))post(a)});
 function frac(e){const r=img.getBoundingClientRect(),s=scr.getBoundingClientRect();return {x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height,px:e.clientX-s.left,py:e.clientY-s.top}}
 $('paused').addEventListener('pointerup',e=>{e.stopPropagation();lastAct=Date.now();$('paused').classList.add('hide');frameLoop()});

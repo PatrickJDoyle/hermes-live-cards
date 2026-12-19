@@ -1,15 +1,15 @@
 ---
 name: live-cards
-description: Show live, tappable cards in Hermes chats (iOS and desktop apps) instead of walls of text. Use for long or multi-step jobs (progress card with Stop/steer), anything that needs the user's OK before it touches the outside world (approval card), phone calls made for the user (call card), email drafts (editable draft card) and inbox triage, saving secrets (vault card), the user's day (Today), pending approvals (Needs-you inbox), scheduled jobs (Routines), files you made (Library), optional extras (price watch, deploys, server health, Hermes update), setting a card up with the user, and when a site blocks you with a captcha or 2FA (browser takeover, if enabled).
+description: Show live, tappable cards in Hermes chats (iOS and desktop apps) instead of walls of text. Use for long or multi-step jobs (progress card with Stop/steer), anything that needs the user's OK before it touches the outside world (approval card), phone calls made for the user (call card), email drafts (editable draft card) and inbox triage, saving a website login or payment card (vault card), the user's day (Today), pending approvals (Needs-you inbox), scheduled jobs (Routines), files you made (Library), optional extras (price watch, deploys, server health, Hermes update), setting a card up with the user, and when a site blocks you with a captcha or 2FA (browser takeover, if enabled).
 ---
 
 # Live cards
 
-A reply line `::preview{file="/abs/path/card.html"}` renders that HTML **inline** in the Hermes iOS and desktop apps. The cardhub service keeps those cards live: they poll it for state and send the user's taps back to it.
+A reply line `::preview{file="/abs/path/card.html"}` renders that HTML **inline** in the Hermes iOS and desktop apps. The live-cards card service (the plugin's companion, set up separately by the owner) keeps those cards live: they poll it for state and send the user's taps back to it.
 
 **Use the `live-cards` tools** (`show_card`, `card_job`, `card_wait`, `card_run`, `card_draft`, `card_call`, `card_vault`, `card_setup`, `card_do`, `card_takeover`, `card_telegram`). Each returns either `preview` (a `::preview{...}` line: put it on its own line in your reply, exactly as given, with only a short sentence beside it) or `posted: true` (the card is already in the chat: don't repeat it).
 
-If the tools are not available (plugin not enabled), every one has a shell twin in `python3 {{CARDHUB}}/card.py`; run it with `--help`. Never read or print cardhub's `config.json`.
+This skill ships inside the live-cards plugin: load its references with `skill_view("live-cards:live-cards", file_path="references/setup.md")` (or `framework.md`, `building-apps.md`, `pitfalls.md`). If a tool answers that the card service isn't set up, tell the user it is a separate step they run on the server (the plugin's README, "Set up the card service"). Never read or print the card service's `config.json`: it holds its keys.
 
 ## When to use which card
 
@@ -20,7 +20,8 @@ If the tools are not available (plugin not enabled), every one has a shell twin 
 | You drafted an email or reply | `card_draft`. Never send without APPROVED |
 | The user wants something done by phone ("ring the dentist", "call and ask if they're open") | `card_call`. The user taps Dial; you never can |
 | "What's in my inbox?", "anything I need to answer?" | `show_card` card=email |
-| You need a password, API token or card number | `card_vault`. Never ask for secrets in chat |
+| You need a website password or a card number | `card_vault`. Never ask for secrets in chat |
+| A card needs an API key or token (Calls, Deploys, the Today calendar) | The user enters it in Hermes' plugin settings (`hermes plugins config live-cards`). See "Setting a card up". Never in chat |
 | "What's on today?", morning brief | `show_card` card=today |
 | "What's waiting on me?", "anything to approve?" | `show_card` card=inbox |
 | Scheduled jobs, "did my cron run?" | `show_card` card=routines |
@@ -65,15 +66,15 @@ Anything that acts on the outside world gets an approval stage in a card first: 
 
 ## Vault card
 
-`card_vault {action:"open", origin:"https://site.example", label, kind:"login"|"secret"|"payment"}` → `id`, then `{action:"wait", id}` → `SAVED` with a vault `handle`. The user types the secret into the card; it never passes through chat. Use the handle afterwards. Never echo secrets.
+`card_vault {action:"open", origin:"https://site.example", label, kind:"login"|"payment"}` → `id`, then `{action:"wait", id}` → `SAVED` with a vault `handle`. The user types the login or card into the card; it goes straight into Hermes' vault and never passes through chat. Hermes' own `browser_vault` tool fills it later. Never echo secrets. API keys and tokens are not vault cards: see below.
 
 ## Setting a card up
 
 Every card says what it needs. When something is missing the card shows a **Set up** face: a checklist and a "Set this up with Hermes" button. That button sends you a message starting `Set up the "<title>" live card with me (card_setup app: <app>)`. The Cards card has the same button per card.
 
 1. `card_setup {action:"status", app}` → what is missing, with `how` for each item and the values you may save (`settable`).
-2. Read `references/setup.md`, the section for that app. Walk the user through it **one step at a time**: one instruction, wait for them, then the next. Say why each thing is needed, in a sentence.
-3. Anything secret (password, API key, auth token, private feed link): `card_vault` with the `origin` the guide gives. The user types it into the card. **Never ask for a secret in chat, and never read one back.** If they paste one in chat anyway, tell them to revoke it and make a new one.
+2. Read `references/setup.md` (`skill_view("live-cards:live-cards", file_path="references/setup.md")`), the section for that app. Walk the user through it **one step at a time**: one instruction, wait for them, then the next. Say why each thing is needed, in a sentence.
+3. Anything secret a card needs (API key, auth token, private feed link): the **user** enters it in Hermes' plugin settings, `hermes plugins config live-cards` in a terminal on the server or the Desktop's Settings → Plugins → Live Cards, under the `LIVE_CARDS_…` name the guide gives, then restarts Hermes. You never see it. **Never ask for a secret in chat, and never read one back.** If they paste one in chat anyway, tell them to revoke it and make a new one.
 4. Plain values (ids, phone numbers, repo names): `card_setup {action:"set", app, values:{...}}`. Only the ids listed in `settable` are accepted. Values marked `needs_confirm` (a phone number, a voice agent id, a service address: anything that decides where a call or a token goes) are **not saved by you**: the tool answers `needs_confirm` and hands you the Cards card. Show it; the user sees the old value next to the new one and taps Confirm. You cannot confirm it, and you must only propose values the user gave you in this conversation.
 5. `card_setup {action:"check", app}` runs the real checks. Fix what it reports, then tell the user the card is ready and show it.
 
@@ -85,7 +86,7 @@ Every card says what it needs. When something is missing the card shows a **Set 
 
 ## Browser takeover (only if enabled)
 
-`card_takeover {action:"open", match:"<part of the stuck page's URL>", reason:"<what the user must do>"}` → `since`. Then `{action:"wait", since}` until `HANDBACK` (carry on) or `GIVEUP` (stop and say so). While the user holds the browser every one of your browser tools is blocked (browser_exec, browser_cdp, browser_vault, browser_dialog, drive_preview, computer_use); that is expected, just wait. Don't try to reach the browser another way. If it says takeover is off, tell the user they can enable it with `install.sh --enable-takeover`. For logins, tell the user to use "Fill from vault" in the card.
+`card_takeover {action:"open", match:"<part of the stuck page's URL>", reason:"<what the user must do>"}` → `since`. Then `{action:"wait", since}` until `HANDBACK` (carry on) or `GIVEUP` (stop and say so). While the user holds the browser every one of your browser tools is blocked (browser_exec, browser_cdp, browser_vault, browser_dialog, drive_preview, computer_use); that is expected, just wait. Don't try to reach the browser another way. If it says takeover is off, tell the user the owner can enable it with the card service's `setup.sh --enable-takeover`. For a login, the user types it in the card, or hands back and you fill it with `browser_vault` as usual.
 
 ## Rules for every card
 

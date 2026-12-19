@@ -66,7 +66,7 @@ function quietHtml(c){return '<div data-k="q-'+esc(c.name)+'"><div class=ql><spa
   '<button type=button class="g-btn sm" data-qopen="'+esc(c.name)+'" aria-expanded="'+(!!open[c.name])+'">'+(open[c.name]?'Close':'Set up')+'</button></div>'+
   (c.confirm?'<div class=g-cf>'+G.confirmHtml(c.confirm)+'</div>':'')+
   (open[c.name]?'<div class=qmore>'+G.setupList(c.requires)+'<button type=button class="g-btn sm tint block" data-su="'+esc(c.name)+'">Set this up with Hermes</button>'+
-    '<div class=g-su-note>Hermes walks you through it in the chat. Keys are typed into a vault card, never into the chat.</div></div>':'')+'</div>'}
+    '<div class=g-su-note>Hermes walks you through it in the chat. Keys and tokens go into the Hermes settings, never into the chat.</div></div>':'')+'</div>'}
 function render(){if(!S)return;const all=S.cards||[],cards=all.filter(c=>!c.hidden);
  G.patch($('quiet'),all.filter(c=>c.hidden).map(quietHtml).join(''));
  const todo=cards.filter(c=>c.enabled&&!c.ready).length,on=cards.filter(c=>c.enabled).length;

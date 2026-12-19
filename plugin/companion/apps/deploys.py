@@ -3,17 +3,17 @@
 A provider is a small class (see Provider): it lists recent deploys in one common shape and says what its
 "undo" is. Two ship here; add another by writing one more class and listing it in PROVIDERS.
 
-  Coolify         `coolify_url` (guided setup) + an API token saved in the vault for that URL.
+  Coolify         `coolify_url` (guided setup) + an API token in Hermes' plugin settings (LIVE_CARDS_COOLIFY_TOKEN).
                   GET /api/v1/applications, GET /api/v1/deployments/applications/<uuid>.
                   Coolify's API has no rollback endpoint, so the button is an honest "Redeploy"
                   (POST /api/v1/deploy?uuid=<app>): it builds the current branch head again.
-  GitHub Actions  `github_repos` (owner/repo list) + a token saved for https://api.github.com, optional
+  GitHub Actions  `github_repos` (owner/repo list) + a token in Hermes' plugin settings (LIVE_CARDS_GITHUB_TOKEN), optional
                   `github_workflow` (file name, e.g. deploy.yml). GET /repos/<repo>/actions/runs.
                   Rollback = re-run the last successful run of that workflow on an older commit
                   (POST /repos/<repo>/actions/runs/<id>/rerun), which redeploys that commit.
 
-A token is looked up as an API token saved for exactly that origin (hub.get_secret, kind "api"): it is only ever
-sent there, and a website login is never sent as a token. `coolify_url` is a sensitive value: the agent can only
+A token comes from Hermes: the live-cards plugin reads it with get_secret and hands it over (hub.get_secret, kind "api",
+by the provider's token name). It is only ever sent to that provider's address. `coolify_url` is a sensitive value: the agent can only
 propose it, and it takes effect after the user's tap on a confirm face showing the old and the new address.
 Nothing is called on a provider until the user taps Approve in the card: `rollback` only stages the
 approval, and `approve` is TAP_ONLY (the admin key alone cannot press it).
@@ -79,7 +79,8 @@ class Provider:
     """One deploy provider. Subclass it and add an instance to PROVIDERS.
 
     configured(c)      is it set up in conf (c = hub.conf("deploys"))?
-    origin(c)          the site its token is saved for in the vault
+    origin(c)          the only address its token is sent to
+    token              its token's name in hub.TOKENS
     async targets(c, token) -> [target]
         target = {"key", "provider", "app", "deploys": [deploy, newest first], "action": action | None}
         deploy = {"id", "status": queued|running|ok|failed|cancelled, "commit", "message", "started", "finished", "url"}
@@ -87,6 +88,9 @@ class Provider:
     async run(c, token, action) -> str     do the action (only ever called after an Approve tap)
     """
     id = ""; label = ""
+
+    @property
+    def token(self): return self.id
 
     def configured(self, c): return False
     def origin(self, c): return ""
@@ -204,14 +208,14 @@ PROVIDERS = [Coolify(), GitHubActions()]
 async def _ready():
     """[(provider, has its token)] for every provider that is configured."""
     c = hub.conf("deploys")
-    return [(p, await hub.has_secret(p.origin(c))) for p in PROVIDERS if p.configured(c)]
+    return [(p, await hub.has_secret(p.origin(c), token=p.token)) for p in PROVIDERS if p.configured(c)]
 
 
 async def _check():
     r = await _ready()
     if any(ok for _, ok in r):
         return True
-    return (False, "no provider configured" if not r else f"{r[0][0].label} has no token in the vault")
+    return (False, "no provider configured" if not r else f"{r[0][0].label} has no token (Hermes plugin settings)")
 
 
 async def _verify():
@@ -224,10 +228,11 @@ async def _verify():
 REQUIRES = [{
     "id": "provider", "label": "A deploy provider (Coolify or GitHub Actions)", "check": _check, "verify": _verify,
     "why": "The card reads your deploys from the provider's own API, with a token only you can create.",
-    "how": "Either Coolify: card_setup set deploys coolify_url=<https://your-coolify>, then card_vault (kind secret, origin = that same URL) "
-           "for an API token created in Coolify under Keys & Tokens > API tokens with the read and deploy permissions. "
-           "Or GitHub Actions: card_setup set deploys github_repos=[owner/repo,...] (and optionally github_workflow=deploy.yml), then card_vault "
-           "(kind secret, origin https://api.github.com) for a fine-grained token limited to those repositories with Actions: read and write.",
+    "how": "Either Coolify: card_setup set deploys coolify_url=<https://your-coolify>, and an API token created in Coolify under Keys & "
+           "Tokens > API tokens with the read and deploy permissions goes in LIVE_CARDS_COOLIFY_TOKEN. Or GitHub Actions: card_setup set "
+           "deploys github_repos=[owner/repo,...] (and optionally github_workflow=deploy.yml), and a fine-grained token limited to those "
+           "repositories with Actions: read and write goes in LIVE_CARDS_GITHUB_TOKEN. The user enters tokens themselves, in "
+           "`hermes plugins config live-cards` (terminal) or the Hermes Desktop: Settings, Plugins, Live Cards, then restarts Hermes. Never in chat.",
 }]
 
 
@@ -243,7 +248,7 @@ async def refresh(force=False):
 
         async def one(p):
             try:
-                sec = await hub.get_secret(p.origin(c))
+                sec = await hub.get_secret(p.origin(c), token=p.token)
                 if not sec:
                     return
                 targets.extend(await p.targets(c, sec["password"]))
@@ -344,7 +349,7 @@ async def act(cid, action, body):
             return "dry_run ok"
         prov = next((x for x in PROVIDERS if x.id == p.get("provider")), None)
         c = hub.conf("deploys")
-        sec = await hub.get_secret(prov.origin(c)) if prov and prov.configured(c) else None
+        sec = await hub.get_secret(prov.origin(c), token=prov.token) if prov and prov.configured(c) else None
         if not sec:
             hub.upd(cid, pending=None, last={"ok": False, "text": "That provider is no longer set up. Nothing was sent.", "at": time.time()})
             return "error: not set up"

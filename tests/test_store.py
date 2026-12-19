@@ -230,7 +230,7 @@ class TestSetUpFace(unittest.TestCase):
         for bad in ({"api_token": "abc"}, {"undeclared": "x"}, {"feed_name": "Not Letters!"}, {"hosts": ["ok.example", "-oProxyCommand=x"]}, {"limit": "many"}):
             st, t = self.hub.admin("/api/setup/needy", {"values": bad})
             self.assertEqual(st, 400, bad)
-        self.assertIn("vault card", self.hub.admin("/api/setup/needy", {"values": {"api_token": "abc"}})[1])
+        self.assertIn("plugins config live-cards", self.hub.admin("/api/setup/needy", {"values": {"api_token": "abc"}})[1])
         self.assertEqual(json.loads((self.hub.state / "data" / "setup.json").read_text())["needy"], saved, "a refused save changes nothing")
         self.assertEqual(self.hub.card("needy", "/api/setup/needy", {"values": {"feed_name": "x"}})[0], 403, "a card can't save setup values")
         self.assertEqual(self.hub.admin("/api/setup/takeover", {"values": {"x": 1}})[0], 404)

@@ -11,20 +11,32 @@
  └─────────────┼─────────────┘                  │  cardhub (127.0.0.1:<port>, own user, 0600)  │
                │ HTTPS over your tailnet        │   card store · /v1/runs bridge · settings    │
                └───────────────────────────────►│   apps in three tiers (core / recommended /  │
-                 scoped card token              │   extra) · requirements · secrets via vault  │
+                 scoped card token              │   extra) · requirements · secrets in memory  │
                                                 └──────────────────────────────────────────────┘
 ```
+
+## How it is installed (1.3.0)
+
+The Hermes plugin catalog installs `plugin/` (the entry's `subdir`) at one reviewed commit: the plugin, its skill
+(`plugin/skills/live-cards`, registered with `ctx.register_skill`) and the companion card service
+(`plugin/companion`). Hermes installs, enables and updates the plugin. The card service is a separate, optional step
+the owner runs from that installed folder (`companion/setup.sh`): it copies the service's code to
+`<HERMES_HOME>/cardhub`, writes the service's own `config.json` there and installs the systemd unit. So the service is
+always the release the catalog reviewed, the setup never writes into the plugin's folder, and the plugin finds the
+service through a fixed path under the Hermes home (or its `companion_config` setting).
 
 ## What became the plugin, and what did not
 
 | Piece | Where | Why |
 |---|---|---|
-| `show_card`, `card_job`, `card_wait`, `card_run`, `card_draft`, `card_call`, `card_vault`, `card_setup`, `card_do`, `card_takeover` | plugin (`register_tool`) | The agent calls a tool instead of remembering shell or curl recipes. No key is ever in a prompt: the plugin reads the admin key from `config.json` itself. |
+| `show_card`, `card_job`, `card_wait`, `card_run`, `card_draft`, `card_call`, `card_vault`, `card_setup`, `card_do`, `card_takeover`, `card_telegram` | plugin (`register_tool`) | The agent calls a tool instead of remembering shell or curl recipes. No key is ever in a prompt: the plugin reads the service's admin key from the service's `config.json` itself. |
+| Secrets the cards need (API server key, Twilio, ElevenLabs, calendar link, deploy tokens) | plugin (`config_schema` secrets, `agent.secret_scope.get_secret`) | Hermes stores them; the plugin reads them as the active agent and hands them to the service on loopback, in memory. The service reads no `.env`. |
+| Sending a card to Telegram | plugin | The bot token stays in Hermes: the plugin calls `sendMessage` itself and hands the service only `HMAC("WebAppData", token)`, the key Mini App sign-ins are checked with. |
 | Cards sent outside a turn (job finished, daily card) | hub (phone push) | A phone push that opens the card. Posting it straight into the chat would need the chat's routing key, and Hermes has no public way for a plugin to learn it (the plugin uses public surfaces only), so these go out as pushes. Cards shown during a turn are posted with `ctx.post_card` when `conversation.cards` is granted. |
 | Phone pushes for failures and approvals | hub (`hermes send -t push`) | These must reach a locked phone, so they stay real pushes. |
 | Answering Hermes' approvals from a card | plugin (`register_approval_transport("live-cards")`) | Hermes hands the redacted request to the transport; the plugin turns it into a card + inbox item and returns your tap. Inactive until you select it in Hermes' config. |
 | Prompts open in other chats | plugin (`on_session_prompt` hooks) | Hermes lets plugins *see* these but only a transport may answer, so they show in the inbox read-only. |
-| Blocking the agent's browser tools during a takeover | plugin (`pre_tool_call`) | The hub tells the plugin when the user holds the browser; mutating `browser_*` tools get a block message until hand-back. Looking (snapshot / vision) stays allowed. The fence fails open if the hub stops confirming it for 90 s. |
+| Blocking the agent's browser tools during a takeover | plugin (`pre_tool_call`) | The hub tells the plugin when the user holds the browser; every tool in the exact list `BROWSER_TOOLS` (plus the exact names in the `takeover_fenced_tools` setting) gets a block message until hand-back. The fence fails open if the hub stops confirming it for 90 s. |
 | Serving cards and receiving taps | **cardhub service** | A preview is a sandboxed page with an opaque origin. It cannot call a plugin or Hermes' own API (no credentials, CORS). It needs an HTTP endpoint the phone can reach, which is the tailnet-published service. If Hermes ever gives previews an authenticated bridge to plugins, this service and Tailscale stop being needed. |
 | Card apps, store, settings, `/v1/runs` bridge | cardhub service | They serve the cards, so they live next to them. Routines talks to Hermes over `/api/jobs` when an API key is configured. |
 
@@ -104,20 +116,29 @@ and that app's own cards show a **confirm face** with the old value next to the 
 with a card's own token applies it. Base URLs of fixed services (`elevenlabs_url`, `twilio_url`, `github_api`) are
 not settable at all outside `config.json`.
 
-**Secrets.** Cards that talk to an outside API read its token from the Hermes vault at the moment of use:
-`hub.get_secret(origin, kind="api")`.
+**Secrets.** Nothing in the plugin or the service reads Hermes' `.env`, `auth.json` or vault for a secret (catalog
+rule 11). Every secret a card needs is declared in `plugin.yaml` (`config_schema`, type `secret`), entered by the user
+in Hermes (`hermes plugins config live-cards`, or the Desktop's plugin settings), and read by the plugin with
+`agent.secret_scope.get_secret`, which answers for the active agent. The plugin hands the ones the service needs to
+it over loopback with the admin key (`POST /api/plugin/secrets`, again whenever they change or the service
+restarted); the service keeps them in memory and answers with names only. `hub.get_secret(origin, token=...)` then
+returns a token at the moment of use.
 
-- *Bound to a kind.* Hermes' vault has three kinds (login, payment, address) and refuses any other, so an API token
-  is given a kind of its own by its address: it is stored under `https://<name>-<hash>.api-token.invalid`, derived
-  from the real origin. No page can ever have that origin, so Hermes' `browser_vault` tool and the takeover card's
-  "Fill from vault" (both fill only on an exact origin match) can never offer or type it. An API lookup never
-  returns a website login, and the other way round.
-- *Bound to the exact origin.* Scheme, host and port must match after normalising default ports (80, 443); userinfo
-  tricks (`https://good.example@evil.example`) are refused. Re-pointing a service URL therefore finds no token.
-- *Newest wins.* The vault lists oldest first; a rotated token saved again is the one used.
-- *Short lease during a call.* A live call polls its provider every two seconds. The resolved secret is kept in
-  memory for up to two minutes at a time and dropped when the call ends, instead of starting a new vault process
-  for every poll. It is never cached otherwise.
+- *Bound to its provider.* Each token has a name (`TOKENS` in `hub.py`) and is only sent to its own provider's
+  address (Twilio's to Twilio, the Coolify token to the Coolify address the user confirmed). Re-pointing a service
+  URL needs the user's confirm tap (above) and still sends no other provider's token.
+- *Rotation.* A changed value in Hermes is handed over on the next tool call or outbox poll and replaces the old one.
+- *Short lease during a call.* The secret a live call polls with is held for up to two minutes at a time and dropped
+  when the call ends.
+- *Telegram* gets only the Mini App signature key (above), never the bot token.
+- *Where Hermes can't answer.* Under a multiplexing gateway `get_secret` only answers inside a turn, so after a
+  service restart a card may show Set up until the next tool call.
+- *The owner's own file.* An owner can also put a token in the service's `config.json` `"secrets"` block by hand.
+
+The vault card only *writes*: a login or payment card the user types goes into Hermes' vault through Hermes' own
+`agent.vault_store.VaultStore.add_item`, run under Hermes' Python. That class is not on Hermes' public plugin API
+list; there is no public "save to vault" route yet. Nothing reads a secret back out of the vault; the takeover card's
+old "Fill from vault" is gone (Hermes' own `browser_vault` tool fills logins, with its own origin checks).
 
 Tokens never appear in a card file, a poll, `data/`, or the log. What guided setup stores in `data/setup.json` is
 plain values only; ids that look like a key, a password or a command are refused.
@@ -126,17 +147,19 @@ plain values only; ids that look like a key, a password or a command are refused
 approval gate does not cover mail, MCP or connector tools (it covers dangerous terminal commands, code execution,
 file write guards, computer use, and MCP only on servers marked untrusted). So the hub starts the triage run under
 a session id it chose (`lc-ro-<random>`), and the plugin's `pre_tool_call` hook, which Hermes calls for every tool
-including MCP and connector tools, refuses everything in such a session that is not on the read-only allowlist: an
-MCP or connector tool whose name has a read verb and no write verb, or a tool the owner listed by exact name in
-`config.json` `"email": {"read_tools": [...]}`. The terminal, code execution, file tools, the browser, delegation,
+including MCP and connector tools, refuses everything in such a session that is not on the read-only list, by exact name
+only: `RO_TOOLS` (`skills_list`, `skill_view`), plus the mail-reading tools the owner names in the plugin's
+`read_only_tools` setting (or the older `"email": {"read_tools": [...]}` in the service's `config.json`). A tool the
+plugin has never heard of is refused. The terminal, code execution, file tools, the browser, delegation,
 memory, cron and every write-capable mail tool are refused. The run does not start unless the plugin is connected
-and reports the guard, and it is stopped at once if Hermes did not put it under that session. Limits: the allowlist
-judges a tool by its name, so a single "do anything" tool is refused rather than trusted, and a mailbox that is
-only reachable through the terminal cannot be triaged. Email text is treated as data: clamped, typed, shown as text.
+and reports the guard, and it is stopped at once if Hermes did not put it under that session. Limits: the owner decides which
+exact tools only read; a single "do anything" tool should never be listed, and a mailbox that is only reachable
+through the terminal cannot be triaged. Email text is treated as data: clamped, typed, shown as text.
 
 **The browser fence** covers every browser tool stock Hermes has (`browser_exec`, `browser_cdp`, `browser_vault`,
-`browser_dialog`, `drive_preview`), `computer_use`, anything else named `browser_*`, and MCP browser servers by
-name. A test reads the Hermes source and fails when a new browser tool is not classified. It cannot stop an agent
+`browser_dialog`, `drive_preview`) and `computer_use`, by exact name, plus the exact names the owner adds in the
+`takeover_fenced_tools` setting (a browser plugin's or an MCP browser server's tools). No prefix or pattern decides.
+A test reads the Hermes source and fails when a new browser tool is not classified. It cannot stop an agent
 that drives the browser from its shell; see the same-user paragraph above. The fence is advisory after 90 s without
 contact with the hub (it fails open rather than freezing the agent if the service dies).
 
@@ -182,8 +205,9 @@ the shared runtime would carry over unchanged; only the transport would be repla
   required item is missing the hub does not call the app's `state()` at all: the poll carries the checklist and the
   shared runtime draws the **Set up** face, with a tick or cross and one sentence of "why" per item.
 - **"Set this up with Hermes"** sends one hidden turn through `window.hermes.send` naming the card and what is
-  missing. The agent reads that card's section of `skill/references/setup.md`, walks the user through it one step at
-  a time, saves plain values with `card_setup`, and opens a vault card for anything secret.
+  missing. The agent reads that card's section of the skill's `references/setup.md`, walks the user through it one
+  step at a time, saves plain values with `card_setup`, and has the user enter anything secret in Hermes' plugin
+  settings.
 - **Optional parts degrade per section.** An optional requirement names a section; the runtime replaces that
   `data-sec` block with a one-line hint and the rest of the card keeps working.
 - **A card whose app was switched off** says so and points at the Cards card.

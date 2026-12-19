@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""install.sh / uninstall.sh against stand-ins: a temp HOME and HERMES_HOME, stub `hermes` launchers in every shape
+"""The companion's setup.sh / uninstall.sh against stand-ins: a temp HOME and HERMES_HOME with the plugin "installed
+from the catalog" (copied into <HERMES_HOME>/plugins/live-cards, as `hermes plugins install` would), stub `hermes` launchers in every shape
 Hermes ships (Python console script, `#!/bin/sh` wrapper, wrapper of a wrapper, wrapper that execs Python itself),
 and stub `systemctl` / `journalctl` / `sudo` first on PATH. No real Hermes, systemd unit or port 8663 is touched:
 the unit goes to a temp dir (CARDHUB_UNIT_DIR) and the port is a free one picked here.
@@ -11,12 +12,22 @@ from pathlib import Path
 REPO = Path(os.environ.get("INSTALL_REPO") or Path(__file__).resolve().parent.parent)
 
 STUB_HERMES = '''#!{py}
-"""Stub hermes: logs every call. Like the real one, `plugins enable` never grants a capability without a terminal."""
-import os, sys
+"""Stub hermes: logs every call. Like the real one, `plugins enable` never grants a capability without a terminal.
+`plugins list --json` lists live-cards when its folder is there, as <stub-plugin> says (status TAB source)."""
+import json, os, sys
 home = os.environ.get("HERMES_HOME", ".")
 with open(os.path.join(home, "stub-hermes.log"), "a") as f:
     f.write(" ".join(sys.argv[1:]) + " [HERMES_HOME=%s]\\n" % home)
-if sys.argv[1:3] == ["plugins", "capabilities"]:
+if sys.argv[1:3] == ["plugins", "list"]:
+    rows = []
+    if os.path.isdir(os.path.join(home, "plugins", "live-cards")):
+        try:
+            status, source = open(os.path.join(home, "stub-plugin")).read().strip().split("\\t")
+        except OSError:
+            status, source = "enabled", "catalog:community@0123abcd"
+        rows.append(dict(name="live-cards", status=status, version="1.3.0", description="", source=source, removed=None))
+    print(json.dumps(rows))
+elif sys.argv[1:3] == ["plugins", "capabilities"]:
     granted = os.path.exists(os.path.join(home, "stub-granted"))
     print("live-cards (user)\\n  conversation.cards: %s" % ("granted" if granted else "not granted"))
 elif sys.argv[1:3] == ["plugins", "enable"]:
@@ -112,6 +123,10 @@ class Box:
         write_exec(self.bin / "journalctl", STUB_JOURNALCTL)
         write_exec(self.bin / "sudo", STUB_SUDO)
         self.dir = self.hh / "cardhub"
+        self.plugin = self.hh / "plugins" / "live-cards"       # what `hermes plugins install live-cards` puts there
+        self.plugin.parent.mkdir(parents=True)
+        subprocess.run(["cp", "-R", str(REPO / "plugin"), str(self.plugin)], check=True)
+        subprocess.run(["find", str(self.plugin), "-name", "__pycache__", "-prune", "-exec", "rm", "-rf", "{}", "+"])
 
     def env(self, **extra):
         # nothing from the caller's Hermes or cardhub (other test modules export CARDHUB_CONFIG and HERMES_HOME)
@@ -123,7 +138,7 @@ class Box:
         return e
 
     def install(self, *args, hermes=None, **env):
-        cmd = ["bash", str(REPO / "install.sh"), "--no-tailscale", "--hermes-home", str(self.hh),
+        cmd = ["bash", str(self.plugin / "companion" / "setup.sh"), "--no-tailscale", "--hermes-home", str(self.hh),
                "--hermes-bin", str(hermes or self.console), *args]
         return subprocess.run(cmd, capture_output=True, text=True, env=self.env(**env), stdin=subprocess.DEVNULL, timeout=180)
 
@@ -202,7 +217,7 @@ class TestSandbox(BoxCase):
         self.assertIn("Failed at step NAMESPACE", out)                   # the reason, from the journal
         self.assertIn("The hardened service did not start", out)
         self.assertIn("--no-sandbox", out)                                # the only way to go without it is to type it
-        self.assertNotIn("Hermes Live Cards is installed", out)
+        self.assertNotIn("card service (", out.split("did not start", 1)[-1])
         unit = (self.box.units / "hermes-cardhub.service").read_text()
         self.assertIn("ProtectSystem=full", unit)                         # not rewritten without the sandbox
         self.assertIn("PrivateTmp=true", unit)
@@ -232,7 +247,7 @@ class TestSandbox(BoxCase):
         self.assertIn("systemd sandbox on", out)
 
     def test_help_documents_the_opt_out(self):
-        r = subprocess.run(["bash", str(REPO / "install.sh"), "--help"], capture_output=True, text=True)
+        r = subprocess.run(["bash", str(REPO / "plugin" / "companion" / "setup.sh"), "--help"], capture_output=True, text=True)
         self.assertIn("--sandbox", r.stdout)
         self.assertIn("Off by default", r.stdout)
 
@@ -304,86 +319,130 @@ class TestPush(BoxCase):
         self.assertIn("telegram, push", r.stdout)
 
 
-class TestEnable(BoxCase):
-    """Review item 16: no terminal means no capability grant, so the installer names exactly one command to run."""
+class TestPluginIsHermesBusiness(BoxCase):
+    """1.3.0 (catalog review): the plugin is installed and enabled by Hermes from the catalog. The companion setup only
+    checks it is there, never copies, enables or writes into it, and is the same release as the plugin it came with."""
 
-    def test_without_a_terminal_it_enables_and_names_one_command(self):
+    def tree(self):
+        return sorted((str(p.relative_to(self.box.plugin)), p.stat().st_mtime_ns) for p in self.box.plugin.rglob("*") if "__pycache__" not in p.parts)
+
+    def test_catalog_plugin_enabled_not_granted_never_enables_it(self):
+        before = self.tree()
         r = self.box.install("--service", "none", "--port", str(free_port()))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("plugins enable live-cards [HERMES_HOME=%s]" % self.box.hh, self.box.hermes_log())
-        self.assertIn("plugin    : installed and enabled", r.stdout)
-        self.assertIn("cards cap : not granted yet", r.stdout)
-        tail = r.stdout.split("One step left.", 1)
-        self.assertEqual(len(tail), 2, r.stdout)
-        commands = [l.strip() for l in tail[1].splitlines() if l.startswith("  ")]
-        # (HERMES_HOME is spelled out because this temp one is not the owner's ~/.hermes; there it is just `hermes ...`)
-        self.assertEqual(commands, ["HERMES_HOME=%s %s plugins enable live-cards" % (self.box.hh, self.box.console)])
-        self.assertIn("Why: Hermes only grants", tail[1])
-        self.assertEqual(r.stdout.count("plugins enable live-cards"), 1, r.stdout)   # one command, said once
+        self.assertEqual(self.tree(), before, "nothing in the installed plugin's folder is written")
+        self.assertFalse((self.box.plugin / "cardhub.json").exists())
+        log = self.box.hermes_log()
+        self.assertIn("plugins list --json", log)
+        self.assertNotIn("plugins enable", log); self.assertNotIn("plugins install", log)
+        self.assertIn("Plugin: live-cards from the plugin catalog (catalog:community@0123abcd), enabled", r.stdout)
+        self.assertIn("cards cap : not granted (optional, below)", r.stdout)
+        self.assertIn("HERMES_HOME=%s %s plugins enable live-cards" % (self.box.hh, self.box.console), r.stdout.split("Optional: let cards", 1)[1])
+        info = json.loads((self.box.dir / "install.json").read_text())
+        self.assertEqual((info["release"], info["plugin_dir"]), ("1.3.0", str(self.box.plugin.resolve())))
+        self.assertNotIn("skill_dir", info)
+        self.assertTrue((self.box.dir / "hub.py").exists()); self.assertFalse((self.box.dir / "setup.sh").exists())
+        self.assertIn('VERSION = "1.3.0"', (self.box.dir / "hub.py").read_text(), "the service is the plugin's own release")
 
     def test_already_granted_asks_for_nothing(self):
         (self.box.hh / "stub-granted").write_text("")
         r = self.box.install("--service", "none", "--port", str(free_port()))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("cards cap : granted", r.stdout)
-        self.assertNotIn("One step left", r.stdout)
         self.assertNotIn("plugins enable live-cards", r.stdout)
 
-    def test_install_prompt_has_the_repo_url_and_the_one_command(self):
+    def test_installed_but_not_enabled_names_the_command_and_does_not_run_it(self):
+        (self.box.hh / "stub-plugin").write_text("not enabled\tcatalog:community@0123abcd")
+        r = self.box.install("--service", "none", "--port", str(free_port()))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("installed but not enabled", r.stdout)
+        self.assertNotIn("plugins enable", self.box.hermes_log())
+
+    def test_no_plugin_stops_before_anything_is_installed(self):
+        setup = self.box.tmp / "copy"
+        subprocess.run(["cp", "-R", str(self.box.plugin), str(setup)], check=True)
+        subprocess.run(["rm", "-rf", str(self.box.plugin)], check=True)
+        r = subprocess.run(["bash", str(setup / "companion" / "setup.sh"), "--no-tailscale", "--hermes-home", str(self.box.hh),
+                            "--hermes-bin", str(self.box.console), "--service", "none"], capture_output=True, text=True,
+                           env=self.box.env(), stdin=subprocess.DEVNULL, timeout=120)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("plugins install live-cards", r.stderr)
+        self.assertFalse(self.box.dir.exists())
+
+    def test_a_plugin_copied_in_by_the_old_installer_is_refused_with_the_upgrade_steps(self):
+        (self.box.hh / "stub-plugin").write_text("enabled\tuser")
+        (self.box.plugin / "cardhub.json").write_text('{"config": "x"}')
+        r = self.box.install("--service", "none", "--port", str(free_port()))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("older install.sh", r.stderr)
+        self.assertIn("plugins remove live-cards", r.stderr); self.assertIn("plugins install live-cards", r.stderr)
+        self.assertFalse(self.box.dir.exists())
+
+    def test_a_non_catalog_plugin_needs_the_explicit_flag(self):
+        (self.box.hh / "stub-plugin").write_text("enabled\tgit")
+        r = self.box.install("--service", "none", "--port", str(free_port()))
+        self.assertNotEqual(r.returncode, 0); self.assertIn("--any-plugin-source", r.stderr)
+        r = self.box.install("--service", "none", "--port", str(free_port()), "--any-plugin-source")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_upgrade_from_1_2_drops_the_copied_api_key_and_the_old_skill_copy(self):
+        port = str(free_port())
+        self.assertEqual(self.box.install("--service", "none", "--port", port).returncode, 0)
+        cfg = self.box.config(); keys = (cfg["admin_key"], cfg["card_secret"])
+        cfg["api_key"] = "copied-from-hermes-env-by-1.2"; (self.box.dir / "config.json").write_text(json.dumps(cfg))
+        old_skill = self.box.hh / "skills" / "live-cards"
+        old_skill.mkdir(parents=True); (old_skill / "SKILL.md").write_text("---\nname: live-cards\n---\n")
+        info = json.loads((self.box.dir / "install.json").read_text()); info["skill_dir"] = str(old_skill)
+        (self.box.dir / "install.json").write_text(json.dumps(info))
+        (self.box.hh / ".env").write_text("API_SERVER_KEY=must-never-be-read\n")
+        r = self.box.install("--service", "none", "--port", port)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        cfg = self.box.config()
+        self.assertNotIn("api_key", cfg); self.assertNotIn("must-never-be-read", json.dumps(cfg))
+        self.assertEqual((cfg["admin_key"], cfg["card_secret"]), keys, "your keys and cards are kept")
+        self.assertFalse(old_skill.exists(), "the unpinned skill copy is gone; the skill comes with the plugin")
+        self.assertIn("Removed the copy of Hermes' API server key", r.stdout)
+
+    def test_the_root_install_sh_only_explains(self):
+        r = subprocess.run(["bash", str(REPO / "install.sh")], capture_output=True, text=True, env=self.box.env(), timeout=30)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("hermes plugins install live-cards", r.stderr); self.assertIn("companion/setup.sh", r.stderr)
+        self.assertFalse(self.box.dir.exists()); self.assertEqual(self.box.hermes_log(), "")
+
+    def test_install_prompt_installs_from_the_catalog(self):
         text = (REPO / "INSTALL_PROMPT.md").read_text()
-        self.assertIn("https://github.com/PatrickJDoyle/hermes-live-cards", text)
-        self.assertNotIn("<URL", text)
-        self.assertIn("One step left", text)
-        self.assertEqual(text.count("`hermes plugins enable live-cards`"), 1)
+        self.assertIn("hermes plugins install live-cards", text)
+        self.assertIn("companion/setup.sh", text)
+        self.assertNotIn("git clone", text); self.assertNotIn("./install.sh", text)
 
 
 class TestUninstall(BoxCase):
-    """Review item 8: uninstall disables the plugin in the Hermes it was enabled in, as that Hermes' owner."""
+    """uninstall.sh removes the card service only: the plugin is Hermes' to remove."""
 
     def installed(self):
         r = self.box.install("--service", "none", "--port", str(free_port()))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(json.loads((self.box.dir / "install.json").read_text())["run_as"], subprocess.check_output(["id", "-un"], text=True).strip())
 
     def uninstall(self, **env):
         return subprocess.run(["bash", str(self.box.dir / "uninstall.sh")], capture_output=True, text=True,
                               env=self.box.env(**env), stdin=subprocess.DEVNULL, timeout=120)
 
-    def test_same_user_disables_in_the_recorded_hermes_home(self):
+    def test_removes_the_service_and_never_touches_the_plugin(self):
         self.installed()
-        other = self.box.tmp / "someone-elses-hermes"
-        other.mkdir()
-        r = self.uninstall(HERMES_HOME=str(other))                        # the caller's own HERMES_HOME must not win
+        log0 = self.box.hermes_log()
+        r = self.uninstall()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("plugins disable live-cards [HERMES_HOME=%s]" % self.box.hh, self.box.hermes_log())
-        self.assertFalse((other / "stub-hermes.log").exists())
         self.assertFalse(self.box.dir.exists())
+        self.assertTrue((self.box.plugin / "plugin.yaml").exists(), "the plugin stays")
+        self.assertEqual(self.box.hermes_log(), log0, "no hermes command at all")
+        self.assertIn("plugins remove live-cards", r.stdout)
 
-    @unittest.skipIf(os.geteuid() == 0, "as root the real runuser is used; tests/clean_machine_test.sh covers that")
-    def test_other_user_disables_as_the_hermes_owner_not_as_the_caller(self):
+    def test_keep_data_keeps_config_and_cards(self):
         self.installed()
-        p = self.box.dir / "install.json"
-        info = json.loads(p.read_text())
-        info["run_as"] = "hermesowner"
-        p.write_text(json.dumps(info))
-        r = self.uninstall()
+        r = subprocess.run(["bash", str(self.box.dir / "uninstall.sh"), "--keep-data"], capture_output=True, text=True,
+                           env=self.box.env(), stdin=subprocess.DEVNULL, timeout=120)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        sudo = (self.box.state / "sudo.log").read_text()
-        self.assertIn("-u hermesowner", sudo)
-        self.assertIn("plugins disable live-cards", sudo)
-        self.assertIn("HERMES_HOME=%s" % self.box.hh, sudo)
-        self.assertIn("Disabled live-cards in hermesowner's Hermes", r.stdout)
-
-    def test_a_failed_disable_is_said_out_loud_with_the_command(self):
-        self.installed()
-        p = self.box.dir / "install.json"
-        info = json.loads(p.read_text())
-        info["hermes_bin"] = str(self.box.tmp / "gone" / "hermes")
-        p.write_text(json.dumps(info))
-        r = self.uninstall()
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("still listed as enabled", r.stderr)
-        self.assertIn("plugins disable live-cards", r.stderr)
+        self.assertTrue((self.box.dir / "config.json").exists()); self.assertFalse((self.box.dir / "hub.py").exists())
 
 
 if __name__ == "__main__":

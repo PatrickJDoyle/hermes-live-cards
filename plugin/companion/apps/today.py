@@ -4,7 +4,7 @@ Sections, each shown only if its source actually answers:
  1. Waiting on you: hub.collect_waiting() (every app's waiting() hook + generic job cards), grouped per app.
  2. Calendar (optional), from either of:
     - a calendar feed (ICS): the private "secret address in iCal format" every calendar service offers. It is a
-      bearer link, so it is saved through a vault card (kind secret, origin ICS_ORIGIN), never typed in chat or
+      bearer link, so it is a Hermes plugin setting (LIVE_CARDS_CALENDAR_ICS_URL, entered by the user), never typed in chat or
       written to config. Read by ics.py: repeating events included. Fetched through netguard.py: https only,
       and no hop (redirects included) may land on a private, loopback or link-local address.
     - config "today.calendar_command" (config.json only): any command that prints a JSON list of today's events,
@@ -34,7 +34,7 @@ TITLE = "Today"
 BLURB = "What's waiting on you, your calendar and the weather."
 CID = "today"
 ICON = "☀️"
-ICS_ORIGIN = "https://calendar-feed.invalid"     # vault entry that holds the calendar feed link (not a real site)
+ICS_ORIGIN = "https://calendar-feed.invalid"     # the calendar feed link's name for hub.get_secret (not a real site)
 ICS_MAX = 3 * 1024 * 1024
 FEED_WHY = {       # netguard refusals, worded without the link
     "url": "the saved calendar link, or a page it redirects to, isn't a web address",
@@ -84,8 +84,8 @@ async def _has_calendar():
 REQUIRES = [
     {"id": "calendar", "label": "Calendar", "optional": True, "section": "calendar", "check": _has_calendar,
      "why": "Shows today's events here.",
-     "how": "Save the calendar's private ICS feed link through a vault card (card_vault kind=secret, "
-            "origin=https://calendar-feed.invalid, label 'Calendar feed link'). Never paste the link in chat."},
+     "how": "The calendar's private ICS feed link goes in LIVE_CARDS_CALENDAR_ICS_URL, entered by the user in "
+            "`hermes plugins config live-cards` (terminal) or the Hermes Desktop: Settings, Plugins, Live Cards, then restart Hermes. Never paste the link in chat."},
     {"id": "location", "label": "Weather location", "optional": True, "section": "weather", "check": _has_location,
      "why": "Shows the forecast for where you are.",
      "how": "Ask which town, look up its latitude and longitude, then card_setup set today place, lat, lon."},
@@ -156,7 +156,7 @@ def _norm_event(ev):
 
 
 async def _fetch_feed():
-    """The calendar feed's text. The link comes from the vault at the moment of use and is never logged, cached or
+    """The calendar feed's text. The link comes from Hermes at the moment of use and is never logged, cached or
     put in an error message."""
     sec = await hub.get_secret(ICS_ORIGIN)
     url = str((sec or {}).get("password") or "").strip()
@@ -165,7 +165,7 @@ async def _fetch_feed():
     c = hub.conf("today")
     schemes = ("https", "http") if c.get("allow_http_feed") is True else ("https",)
     if not url.lower().startswith(tuple(x + "://" for x in schemes)):
-        raise RuntimeError("the saved calendar link isn't an https:// (or webcal://) link. Save it again from a vault card.")
+        raise RuntimeError("the saved calendar link isn't an https:// (or webcal://) link. Set LIVE_CARDS_CALENDAR_ICS_URL again in Hermes' plugin settings.")
     try:        # redirects are followed by netguard, each hop held to the same schemes and the same address check
         async with netguard.fetch(url, allow_private=netguard.override(hub.CFG, "today"), schemes=schemes, timeout=20) as r:
             if r.status >= 300:

@@ -19,6 +19,6 @@ def load():
         (_tmp / "config.json").write_text(json.dumps(cfg))
         os.environ["CARDHUB_CONFIG"] = str(_tmp / "config.json")
         os.environ["HERMES_HOME"] = str(_tmp / "hermes")
-        sys.path.insert(0, str(REPO / "cardhub"))
+        sys.path.insert(0, str(REPO / "plugin" / "companion"))
         import hub  # noqa: F401
     return sys.modules["hub"], _tmp

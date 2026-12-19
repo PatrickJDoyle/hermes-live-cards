@@ -2,14 +2,17 @@
 """Stub `hermes` CLI for the clean-machine test: logs every call and who made it; `send -t push` reports success.
 Like the real one, `plugins enable` grants the declared capability only on a terminal (never when stdin is not a TTY),
 and `plugins capabilities` reports it."""
-import getpass, os, sys
+import getpass, json, os, sys
 home = os.environ.get("HERMES_HOME", os.path.expanduser("~/.hermes"))
 try:
     with open(os.path.join(home, "stub-hermes.log"), "a") as f:
         f.write(" ".join(sys.argv[1:])[:200].replace("\n", " ") + " [as %s]\n" % getpass.getuser())
 except OSError:
     pass
-if sys.argv[1:2] == ["send"]:
+if sys.argv[1:3] == ["plugins", "list"]:      # live-cards as `hermes plugins install live-cards` (catalog) leaves it
+    rows = [dict(name="live-cards", status="enabled", version="1.3.0", description="", source="catalog:community@0123abcd", removed=None)]
+    print(json.dumps(rows if os.path.isdir(os.path.join(home, "plugins", "live-cards")) else []))
+elif sys.argv[1:2] == ["send"]:
     print("Sent to push")
 elif sys.argv[1:3] == ["plugins", "enable"]:
     print("Plugin %s enabled." % sys.argv[3])

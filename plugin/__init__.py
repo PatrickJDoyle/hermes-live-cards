@@ -1,9 +1,11 @@
-"""live-cards: the Hermes side of cardhub.
+"""live-cards: the Hermes side of Hermes Live Cards.
 
 What lives here (inside the Hermes gateway process) and why:
-  tools              show_card, card_job, card_wait, card_run, card_draft, card_vault, card_call, card_takeover.
-                     The agent calls a tool instead of remembering shell or curl recipes, and no key is
-                     ever shown to the model: the plugin reads the admin key from cardhub's config itself.
+  tools              show_card, card_job, card_wait, card_run, card_draft, card_vault, card_call, card_setup, card_do,
+                     card_takeover, card_telegram. The agent calls a tool instead of remembering shell or curl recipes,
+                     and no key is ever shown to the model.
+  skill              skills/live-cards: when to use which card. Registered with ctx.register_skill, so it is pinned
+                     with the plugin: skill_view("live-cards:live-cards").
   post_card          cards the hub wants to show outside a turn (a job finished, a daily card) are posted
                      with ctx.post_card: no model turn and no throwaway push session. Needs the
                      `conversation.cards` capability; without it the hub falls back to a phone push.
@@ -11,20 +13,29 @@ What lives here (inside the Hermes gateway process) and why:
                      Hermes approval becomes a card + inbox item + phone push, and your tap answers it.
   on_session_prompt  prompts open in other chats show in the inbox (read-only: Hermes lets plugins see
                      these, but only an approval transport may answer).
-  pre_tool_call      while you hold the agent's browser in a takeover card, every browser tool is blocked; and a
-                     read-only background run (email triage) may only call tools on its read-only allowlist.
+  pre_tool_call      while you hold the agent's browser in a takeover card, the browser tools named in BROWSER_TOOLS
+                     (plus the exact names you add in settings) are blocked; and a read-only background run (email
+                     triage) may only call the tools named in RO_TOOLS plus the exact names you add. Unknown: refused.
+
+Secrets. Everything the cards need from you is declared in plugin.yaml (config_schema, type secret) and read here with
+Hermes' agent.secret_scope.get_secret, never from a file. The plugin hands the values the card service needs to it on
+loopback (POST /api/plugin/secrets, admin key), where they stay in memory. Telegram's bot token never leaves this
+process: the plugin sends Telegram messages itself and hands over only the key Mini App signatures are checked with.
 
 Under `plugins.isolation: host` Hermes runs this plugin in a separate host process where post_card and
 register_approval_transport do not exist (they raise). The plugin detects that and degrades: cards the hub sends
 outside a turn fall back to a phone push, approvals stay in the chat that asked, and everything else works.
 
-What stays in the separate cardhub service: serving the cards. A card is a sandboxed page with an opaque
-origin; it cannot call into Hermes, so it needs an HTTP endpoint it can reach from the phone (tailnet).
+What stays in the separate card service (companion/, set up by companion/setup.sh): serving the cards. A card is a
+sandboxed page with an opaque origin; it cannot call into Hermes, so it needs an HTTP endpoint it can reach from the
+phone (tailnet).
 
 Stdlib only. Every hub call is loopback HTTP with the admin key; nothing here raises into Hermes.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -36,49 +47,65 @@ import urllib.request
 from pathlib import Path
 
 log = logging.getLogger("live-cards")
+VERSION = "1.3.0"          # = plugin.yaml version = companion/hub.py VERSION (tests/test_units.py checks all three)
 TOOLSET = "live_cards"
-_state = {"fence": False, "fence_at": 0.0, "session": "", "transport_busy": 0, "stop": False}
+_state = {"fence": False, "fence_at": 0.0, "session": "", "transport_busy": 0, "stop": False, "pushed": "", "hub_version": ""}
+_CTX = {"ctx": None}       # the PluginContext register() got: its get_config reads plugins.entries.live-cards.settings
+
 # Every tool stock Hermes has for the agent's browser (tools/*.py: registry.register(name=...)), plus computer_use,
 # which can click anywhere on the desktop. ALL of them are blocked while the user holds the browser: there is no
-# "read-only" exception, because browser_exec / browser_cdp can read and write alike. Any other tool whose name
-# starts with "browser_" (a browser plugin such as Camofox, or a tool added by a later Hermes) is blocked by prefix.
+# "read-only" exception, because browser_exec / browser_cdp can read and write alike. Exact names only: a browser tool
+# from a plugin or an MCP server is fenced when the owner lists its exact name in the `takeover_fenced_tools` setting.
 # tests/test_units.py reads the Hermes source and fails if a browser tool appears that is in neither set.
 BROWSER_TOOLS = frozenset({"browser_exec", "browser_cdp", "browser_vault", "browser_dialog", "drive_preview", "computer_use"})
 NOT_THE_BROWSER = frozenset({"desktop_preview", "annotate_preview"})    # the desktop app's own preview pane and its overlay
-_MCP_BROWSER = re.compile(r"^(mcp|connectors)__[A-Za-z0-9_-]*(browser|playwright|puppeteer|chrome|chromium|cdp|selenium|stagehand|camofox)", re.I)
 HOST_ISOLATED = os.environ.get("HERMES_PLUGIN_HOST_PROCESS") == "1"     # plugins.isolation: host
 
 # A read-only run (email triage) is started by the hub under a session id with this prefix. In such a session only
-# tools that can be shown to read are allowed: default deny. See _ro_allowed.
+# the tools named here, plus the exact names the owner adds in the `read_only_tools` setting, may run. Default deny:
+# anything else, a tool this list has never heard of included, is refused. These two only read skill text.
 RO_PREFIX = "lc-ro-"
-_READ_WORDS = frozenset("list search get read fetch find query view show lookup count".split())
-_WRITE_WORDS = frozenset(("send reply forward delete trash untrash archive label unlabel modify update create draft drafts move mark "
-                          "unsubscribe write post put patch remove add insert batch import export upload execute run share spam "
-                          "set edit star unstar snooze mute block filter rule settings").split())
+RO_TOOLS = frozenset({"skills_list", "skill_view"})
+
+# Secrets this plugin reads through Hermes (plugin.yaml config_schema, type secret) and hands to the card service.
+# TELEGRAM_BOT_TOKEN and TELEGRAM_ALLOWED_USERS are read too, but the token itself is never handed over.
+HANDED_SECRETS = ("API_SERVER_KEY", "LIVE_CARDS_TWILIO_ACCOUNT_SID", "LIVE_CARDS_TWILIO_AUTH_TOKEN",
+                  "LIVE_CARDS_ELEVENLABS_API_KEY", "LIVE_CARDS_CALENDAR_ICS_URL", "LIVE_CARDS_GITHUB_TOKEN",
+                  "LIVE_CARDS_COOLIFY_TOKEN")
+TELEGRAM_API = "https://api.telegram.org"
+
+
+def _setting(key: str, default=None):
+    """plugins.entries.live-cards.settings.<key> (plugin.yaml config_schema), through Hermes' ctx.get_config."""
+    ctx = _CTX["ctx"]
+    try:
+        v = ctx.get_config(key, default) if ctx is not None else default
+    except Exception:
+        v = default
+    return default if v is None else v
+
+
+def _names(v) -> set:
+    """An exact-name list setting as a set of strings (a list, or one comma-separated string)."""
+    items = v if isinstance(v, (list, tuple, set)) else str(v or "").split(",")
+    return {str(x).strip() for x in items if str(x).strip()}
 
 
 def fenced_tool(name: str) -> bool:
-    """Is this one of the agent's browser tools (blocked while the user drives the browser)?"""
-    return name in BROWSER_TOOLS or (name.startswith("browser_") and name not in NOT_THE_BROWSER) or bool(_MCP_BROWSER.match(name))
-
-
-def _words(name: str) -> set:
-    return set(re.findall(r"[a-z]+", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name).lower()))
+    """Is this one of the agent's browser tools (blocked while the user drives the browser)? Exact names only."""
+    return name in BROWSER_TOOLS or name in _names(_setting("takeover_fenced_tools", []))
 
 
 def _ro_allowed(name: str, cfg: dict | None = None) -> bool:
-    """May a read-only run call this tool? Only (a) a tool the owner listed by exact name in cardhub config.json
-    "email": {"read_tools": [...]}, or (b) an MCP / connector tool whose name has a read verb and no write verb
-    (search_threads, get_message, GMAIL_FETCH_EMAILS). Everything else is refused: the terminal, code execution,
-    files, the browser, memory, cron, messaging, delegation, and every mail tool that could change the mailbox."""
+    """May a read-only run call this tool? Only a tool named in RO_TOOLS, or one the owner listed by exact name: the
+    `read_only_tools` setting (hermes plugins config live-cards), or the older card-service config.json
+    "email": {"read_tools": [...]}. Everything else is refused: the terminal, code execution, files, the browser,
+    memory, cron, messaging, delegation, every mail tool nobody listed, and every tool this plugin has never heard of."""
+    if name in RO_TOOLS or name in _names(_setting("read_only_tools", [])):
+        return True
     email = (cfg if cfg is not None else _config()).get("email")
     allow = email.get("read_tools") if isinstance(email, dict) else None
-    if isinstance(allow, list) and name in [str(x) for x in allow]:
-        return True
-    if not name.startswith(("mcp__", "connectors__")):
-        return False
-    w = _words(name.split("__", 2)[-1])
-    return bool(w & _READ_WORDS) and not (w & _WRITE_WORDS)
+    return isinstance(allow, list) and name in [str(x) for x in allow]
 
 
 # ---------------- talking to cardhub ----------------
@@ -90,23 +117,21 @@ def _hermes_home() -> Path:
         return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
 
 
+def companion_config_path() -> Path:
+    """Where the card service keeps its config.json (port and admin key): the `companion_config` setting, else the fixed
+    place companion/setup.sh uses, <HERMES_HOME>/cardhub/config.json. Nothing is ever written into this plugin's folder."""
+    p = str(_setting("companion_config", "") or "").strip()
+    return Path(os.path.expanduser(p)) if p else _hermes_home() / "cardhub" / "config.json"
+
+
 def _config() -> dict:
-    """cardhub's config.json: next to this plugin (cardhub.json points at it), CARDHUB_CONFIG, or the default place."""
-    here = Path(__file__).resolve().parent
-    candidates = []
+    """The card service's config.json (see companion_config_path). {} when the companion isn't set up."""
     try:
-        candidates.append(Path(json.load(open(here / "cardhub.json"))["config"]))
+        with open(companion_config_path()) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
     except Exception:
-        pass
-    if os.environ.get("CARDHUB_CONFIG"):
-        candidates.append(Path(os.environ["CARDHUB_CONFIG"]))
-    candidates.append(_hermes_home() / "cardhub" / "config.json")
-    for p in candidates:
-        try:
-            return json.load(open(p))
-        except Exception:
-            continue
-    return {}
+        return {}
 
 
 def _call(path: str, body=None, timeout: float = 35.0, method: str | None = None):
@@ -114,7 +139,8 @@ def _call(path: str, body=None, timeout: float = 35.0, method: str | None = None
     cfg = _config()
     key = cfg.get("admin_key") or ""
     if not key:
-        return 0, {"error": "cardhub is not installed or its config.json is unreadable"}
+        return 0, {"error": "The live-cards card service isn't set up on this machine (it is a separate, optional step: "
+                            "bash <HERMES_HOME>/plugins/live-cards/companion/setup.sh, see the plugin's README)."}
     req = urllib.request.Request(f"http://127.0.0.1:{int(cfg.get('port', 8663))}{path}",
                                  data=None if body is None else json.dumps(body).encode(),
                                  method=method or ("POST" if body is not None else "GET"),
@@ -146,10 +172,52 @@ def _fail(status: int, d: dict) -> str:
 
 
 def _remember_session() -> None:
-    """Hermes has no public way for a plugin to learn the calling chat's routing key, and the catalog allows public
-    surfaces only. So cards the hub sends outside a turn are not posted into a chat; they go out as a phone push that
-    opens the card (the outbox's fallback). Kept as a seam for when Hermes offers one."""
-    return None
+    """Runs at the start of every tool call, inside the turn (where Hermes' secret scope is bound): hand the card
+    service any secret that changed. Hermes has no public way for a plugin to learn the calling chat's routing key,
+    so cards the hub sends outside a turn go out as a phone push that opens the card (the outbox's fallback)."""
+    _push_secrets()
+
+
+def _read_secrets() -> dict | None:
+    """What the card service needs, read through Hermes (agent.secret_scope.get_secret, which honours the active
+    agent). None when Hermes can't answer here (no secret scope in this thread while multiplexing): nothing is sent."""
+    try:
+        from agent.secret_scope import get_secret
+        vals = {n: v for n in HANDED_SECRETS if (v := get_secret(n))}
+        token = get_secret("TELEGRAM_BOT_TOKEN") or ""
+        users = get_secret("TELEGRAM_ALLOWED_USERS") or ""
+    except Exception:
+        return None
+    out = {"values": vals, "tg": {}}
+    if token:      # only the Mini App signature key leaves Hermes, never the bot token
+        out["tg"] = {"key": hmac.new(b"WebAppData", token.encode(), hashlib.sha256).hexdigest(), "users": users}
+    url = str(_setting("api_server_url", "") or "").strip()
+    if url:
+        out["api_url"] = url
+    return out
+
+
+def _push_secrets(have: bool | None = None) -> None:
+    """Hand the card service its secrets when they changed, or when it says it has none (it restarted)."""
+    try:
+        cur = _read_secrets()
+        if cur is None:
+            return
+        digest = hashlib.sha256(json.dumps(cur, sort_keys=True).encode()).hexdigest()
+        if digest == _state["pushed"] and have is not False:
+            return
+        st, _d = _call("/api/plugin/secrets", cur, timeout=10)
+        _state["pushed"] = digest if st == 200 else ""
+    except Exception:
+        log.debug("live-cards: secret hand-over failed", exc_info=True)
+
+
+def _telegram_token() -> str:
+    try:
+        from agent.secret_scope import get_secret
+        return get_secret("TELEGRAM_BOT_TOKEN") or ""
+    except Exception:
+        return ""
 
 
 def _show(ctx, card_path: str, text: str = "") -> dict:
@@ -182,6 +250,16 @@ def _setup_note(app: str, cards: dict | None = None) -> dict:
                                               f"through it: card_setup action=status app={app}."}
 
 
+def _version_note() -> dict:
+    """The card service was set up from another release than this plugin: say how to line them up."""
+    hv = _state["hub_version"]
+    if not hv or hv == VERSION:
+        return {}
+    return {"companion_version": hv, "plugin_version": VERSION,
+            "companion_update": "The card service is from another release than this plugin. The owner re-runs the setup that "
+                                "came with this plugin, in a terminal on the server: bash <HERMES_HOME>/plugins/live-cards/companion/setup.sh"}
+
+
 # ---------------- tools ----------------
 def _tools(ctx):
     def show_card(params, **_):
@@ -211,8 +289,8 @@ def _tools(ctx):
                                **({"hidden_until_set_up": True} if c.get("hidden") else {}),
                                "missing": [r["label"] for r in c["requires"] if not r["ok"] and not r["optional"]],
                                "optional_missing": [r["label"] for r in c["requires"] if not r["ok"] and r["optional"]]}
-                              for n, c in sorted(_cards().items())],
-                       note="Guide a setup with card_setup status app=<app>, then references/setup.md for that card. A card marked "
+                              for n, c in sorted(_cards().items())], **_version_note(),
+                       note="Guide a setup with card_setup status app=<app>, then skill_view('live-cards:live-cards', file_path='references/setup.md') for that card. A card marked "
                             "hidden_until_set_up is not offered to the user unless they ask for what it does.")
         if not re.fullmatch(r"[a-z][a-z0-9_]{1,30}", app):
             return _err("app is required (a card name from card_setup action=list)")
@@ -229,8 +307,9 @@ def _tools(ctx):
             return _ok(app=app, title=c["title"], tier=c["tier"], on=c["enabled"], ready=c["ready"],
                        requires=[{k: r.get(k) for k in ("id", "label", "ok", "optional", "why", "how")} for r in c["requires"]],
                        settable=c.get("settable", []),
-                       next="Read references/setup.md, section '%s'. One step at a time. Secrets: card_vault, never chat. "
-                            "Plain values: card_setup set. Then card_setup check." % app)
+                       next="Read skill_view('live-cards:live-cards', file_path='references/setup.md'), section '%s'. One step at a time. Secrets (keys, tokens, "
+                            "private links) the user enters in Hermes' plugin settings (hermes plugins config live-cards), never in chat. "
+                            "Website logins and payment cards: card_vault. Plain values: card_setup set. Then card_setup check." % app)
         if action == "set":
             vals = params.get("values")
             if not isinstance(vals, dict) or not vals:
@@ -326,7 +405,7 @@ def _tools(ctx):
             return _err("prompt is required")
         st, d = _call("/api/run", {"prompt": str(params["prompt"]), "title": params.get("title") or "Hermes job", "origin": "app"})
         if st != 200:
-            return _fail(st, d) if st != 503 else _err("Background-run cards need Hermes' API server (API_SERVER_KEY). Use card_job new instead.")
+            return _fail(st, d) if st != 503 else _err("Background-run cards need Hermes' API server (API_SERVER_KEY in Hermes). Use card_job new instead.")
         return _ok(id=d["id"], run_id=d.get("run_id"), **_show(ctx, d["card"], str(params.get("title") or "Hermes job")))
 
     def card_draft(params, **_):
@@ -374,8 +453,7 @@ def _tools(ctx):
         _remember_session()
         action = str(params.get("action") or "open")
         if action == "open":
-            st, d = _call("/x/vault/open", {"kind": params.get("kind") or "login", "origin": params.get("origin") or "", "label": params.get("label") or "",
-                                            **({"identifier_label": str(params["identifier_label"])[:40]} if params.get("identifier_label") else {})})
+            st, d = _call("/x/vault/open", {"kind": params.get("kind") or "login", "origin": params.get("origin") or "", "label": params.get("label") or ""})
             if st != 200:
                 return _fail(st, d)
             return _ok(id=d["id"], **_show(ctx, d["card"], "Save to vault"), next="Then card_vault wait. Never ask for the secret in chat.")
@@ -408,7 +486,7 @@ def _tools(ctx):
             st, d = _call("/x/calls/new", body)
             if st == 409 and d.get("setup_needed"):       # no card is made: Calls stays out of the chat until it is set up
                 return _err("Calls isn't set up on this install (needs Twilio + ElevenLabs), so no call card was made. Tell the user in one "
-                            "line and offer to set it up (card_setup status app=calls; references/setup.md, section calls).",
+                            "line and offer to set it up (card_setup status app=calls; skill live-cards:live-cards, references/setup.md, section calls).",
                             setup_needed=d["setup_needed"])
             if st != 200:
                 return _fail(st, d)
@@ -429,7 +507,7 @@ def _tools(ctx):
             setup = d.get("setup") or {}
             if not s and setup and not setup.get("ready"):
                 return _ok(status="SETUP_NEEDED", missing=[i.get("label") for i in setup.get("items", []) if not i.get("ok") and not i.get("optional")],
-                           next="Nothing was dialled. Offer to set Calls up with the user (references/setup.md, section calls).")
+                           next="Nothing was dialled. Offer to set Calls up with the user (card_setup status app=calls).")
             status = s.get("status")
             if status == "cancelled":
                 return _ok(status="CANCELLED", next="The user cancelled. Nothing was dialled. Do not retry unless asked.")
@@ -451,7 +529,8 @@ def _tools(ctx):
         if action == "open":
             st, d = _call("/x/takeover/open", {"match": params.get("match") or "", "reason": params.get("reason") or ""})
             if st == 404:
-                return _err("Browser takeover is off on this install. The owner can enable it with `install.sh --enable-takeover`.")
+                return _err("Browser takeover is off on this install. The owner can enable it with the card service's "
+                            "`setup.sh --enable-takeover`.")
             if st != 200:
                 return _fail(st, d)
             if d.get("error"):
@@ -468,11 +547,31 @@ def _tools(ctx):
         return _ok(status="WAITING", since=d.get("n", 0), next="Call card_takeover wait again with this `since`.")
 
     def card_telegram(params, **_):
+        _remember_session()
+        token = _telegram_token()
+        if not token:
+            return _err("Telegram isn't set up in this Hermes (no TELEGRAM_BOT_TOKEN), so the card can't go there.")
         body = {k: params.get(k) for k in ("id", "text", "button", "chat") if params.get(k)}
-        st, d = _call("/api/tg/send", body, timeout=40)
+        st, d = _call("/api/tg/send", body, timeout=40)        # the card service checks the card and its address
         if st != 200:
             return _fail(st, d)
-        return _ok(chat=d.get("chat"), next="The card is in the user's Telegram chat as a button that opens it. Say one short line.")
+        msg = {"chat_id": d["chat"], "text": d["text"],
+               "reply_markup": {"inline_keyboard": [[{"text": d["button"], "web_app": {"url": d["url"]}}]]}}
+        req = urllib.request.Request(f"{TELEGRAM_API}/bot{token}/sendMessage", data=json.dumps(msg).encode(), method="POST",
+                                     headers={"Content-Type": "application/json"})
+        try:       # never log or echo the request URL: it holds the bot token
+            with urllib.request.urlopen(req, timeout=20) as r:
+                res = json.loads(r.read().decode() or "{}")
+        except urllib.error.HTTPError as e:
+            try:
+                res = json.loads(e.read().decode() or "{}")
+            except ValueError:
+                res = {"description": f"HTTP {e.code}"}
+        except Exception as e:
+            res = {"description": type(e).__name__}
+        if not (isinstance(res, dict) and res.get("ok")):
+            return _err("Telegram refused it: " + str((res or {}).get("description") or "no answer")[:200])
+        return _ok(chat=d["chat"], next="The card is in the user's Telegram chat as a button that opens it. Say one short line.")
 
     S = lambda desc, props, req=(): {"description": desc, "parameters": {"type": "object", "properties": props, "required": list(req)}}
     s = {"type": "string"}
@@ -485,7 +584,8 @@ def _tools(ctx):
         ("card_setup", card_setup, S(
             "Set a card up with the user, or switch one on. action=list: every card, whether it is on and ready. action=status app: "
             "what that card still needs, how to get each thing, and which plain values you may save. action=set app values: save those "
-            "values (ids, phone numbers, repo names). NEVER secrets: passwords, keys and tokens go through card_vault. action=check app: "
+            "values (ids, phone numbers, repo names). NEVER secrets: API keys and tokens are Hermes plugin settings the user enters "
+            "(hermes plugins config live-cards); website passwords and payment cards go through card_vault. action=check app: "
             "run the real checks. action=enable|disable app: switch a card (not takeover, not core cards). action=reload: re-read config.json.",
             {"action": {"type": "string", "enum": ["list", "status", "set", "check", "enable", "disable", "reload"]}, "app": s,
              "values": {"type": "object", "description": "set: {id: value} using the ids from status.settable"}}, ["action"])),
@@ -520,11 +620,11 @@ def _tools(ctx):
              "attachments": {"type": "array", "items": s, "description": "absolute file paths"}, "message_id": s, "error": s,
              "timeout": {"type": "integer"}}, ["action"])),
         ("card_vault", card_vault, S(
-            "Ask the user for a password, API token or payment card WITHOUT it passing through the chat: they type it into a "
-            "one-shot card and it goes straight to the Hermes vault. action=open, then action=wait for the vault handle.",
-            {"action": {"type": "string", "enum": ["open", "wait"]}, "id": s, "origin": {**s, "description": "https://site for login/secret"},
-             "label": s, "kind": {"type": "string", "enum": ["login", "secret", "payment"]}, "timeout": {"type": "integer"},
-             "identifier_label": {**s, "description": "kind=secret only: also ask for a non-secret id under this label, e.g. Account SID"}}, ["action"])),
+            "Ask the user for a website login or a payment card WITHOUT it passing through the chat: they type it into a "
+            "one-shot card and it goes straight to the Hermes vault (write-only). action=open, then action=wait for the vault "
+            "handle. Not for API keys or tokens: those are Hermes plugin settings the user enters (hermes plugins config live-cards).",
+            {"action": {"type": "string", "enum": ["open", "wait"]}, "id": s, "origin": {**s, "description": "https://site the login is for"},
+             "label": s, "kind": {"type": "string", "enum": ["login", "payment"]}, "timeout": {"type": "integer"}}, ["action"])),
         ("card_call", card_call, S(
             "Phone someone on the user's behalf with an AI voice. action=new creates a call card with the number and an editable brief: "
             "nothing is dialled until the USER taps Dial in the card, and you can never dial yourself. The call always opens by saying it is "
@@ -648,6 +748,13 @@ def _outbox_loop(ctx):
                 continue
             _state["fence"] = bool((d.get("fence") or {}).get("browser"))
             _state["fence_at"] = time.time()
+            _push_secrets(have=d.get("secrets"))
+            hv = str(d.get("version") or "")
+            if hv and hv != _state["hub_version"]:
+                _state["hub_version"] = hv
+                if hv != VERSION:
+                    log.warning("live-cards: the card service is version %s and this plugin %s. Run the companion setup from "
+                                "this plugin's folder again (companion/setup.sh) so both are the same release.", hv, VERSION)
             if since is None:              # first contact: don't replay what was queued before we started
                 since = int(d.get("seq", 0))
                 continue
@@ -685,7 +792,20 @@ def _tg_say(ctx, it) -> bool:
         return False
 
 
+def _register_skills(ctx) -> None:
+    """skills/<name>/SKILL.md, read-only and pinned with the plugin: skill_view("live-cards:<name>")."""
+    root = Path(__file__).resolve().parent / "skills"
+    for child in sorted(root.iterdir()) if root.is_dir() else ():
+        if (child / "SKILL.md").is_file():
+            try:
+                ctx.register_skill(child.name, child / "SKILL.md")
+            except Exception:
+                log.info("live-cards: this Hermes can't register plugin skills; the tools still work")
+
+
 def register(ctx):
+    _CTX["ctx"] = ctx
+    _register_skills(ctx)
     for name, handler, schema in _tools(ctx):
         ctx.register_tool(name=name, toolset=TOOLSET, schema={"name": name, **schema}, handler=handler)
     ctx.register_hook("pre_tool_call", on_pre_tool_call)

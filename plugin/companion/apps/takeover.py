@@ -1,7 +1,7 @@
 """Browser takeover card: watch and drive the agent's real browser from the chat (phone or desktop).
 
 OFF BY DEFAULT: whoever holds a takeover card can see and drive the agent's logged-in browser. It is turned on
-only server-side (config "apps": {"takeover": true}, i.e. `install.sh --enable-takeover`), never from a card.
+only server-side (config "apps": {"takeover": true}, i.e. `setup.sh --enable-takeover`), never from a card.
 
 Finding the browser. Stock Hermes starts Chromium with --remote-debugging-port=0, so there is no fixed port.
 discover() looks, in order, at:
@@ -13,9 +13,9 @@ Only loopback endpoints are used. Discovery is repeated every time a takeover is
 
 Frames come from CDP Page.startScreencast (JPEG, only when the page repaints) and are only produced while a
 card is pulling them; 12s without a viewer stops the screencast.
-Input: tap (fractional x/y -> CSS px), text, keys, scroll, back/reload, and "Fill from vault": the card only
-ever sees labels; the hub reads the login from the vault and types it into the page server-side, and only on
-the exact origin the item was saved for.
+Input: tap (fractional x/y -> CSS px), text, keys, scroll, back/reload. The card never fills a saved password: this
+service reads nothing out of Hermes' vault. The user types it, or hands back and the agent fills it with Hermes' own
+browser_vault tool, which checks the page's origin itself.
 
 While a takeover is live the hub raises a "browser fence": the Hermes plugin blocks the agent's own browser
 tools, so the agent can't drive the page from under the user's finger.
@@ -34,7 +34,7 @@ ICON = "🖥"
 CARD_HTTP = ("frame",)
 # Everything this card does drives the real browser or ends the takeover: only the user's own taps (the card's token).
 # The agent, through the admin key, can open the card and wait, never press its controls or hand the browser back to itself.
-TAP_ONLY = ("handback", "giveup", "phone", "tab", "browser", "vault_list", "vault_fill", "tap", "text", "key", "scroll", "back", "reload")
+TAP_ONLY = ("handback", "giveup", "phone", "tab", "browser", "tap", "text", "key", "scroll", "back", "reload")
 TCFG = hub.CFG.get("takeover") or {}
 SETTINGS = [
     {"id": "quality", "label": "Stream quality", "type": "select", "default": "normal", "group": "Takeover",
@@ -414,102 +414,6 @@ async def _page_xy(b):
     return _xy(b)
 
 
-async def _page_origin():
-    """The tab's real origin, read from the browser's own navigation history (the page can't fake this)."""
-    h = await cdp("Page.getNavigationHistory")
-    e = (h or {}).get("entries") or []
-    url = e[h.get("currentIndex", len(e) - 1)]["url"] if e else S.url
-    u = urlsplit(url)
-    return f"{u.scheme}://{u.netloc}".lower(), u.netloc
-
-
-_DEFAULT_PORT = {"http": 80, "https": 443}
-
-
-def _origin(url):
-    """(scheme, host, port) of an http(s) URL, the way a browser sees its origin: host and scheme lower-cased, the
-    default port filled in. None for anything a credential must not be matched on: another scheme, no host, a bad
-    port, userinfo (https://good.example@evil.example is evil.example), or a host with characters a browser would
-    read differently (a backslash, a space, a control character)."""
-    try:
-        u = urlsplit(str(url or "").strip())
-        port = u.port
-    except ValueError:
-        return None
-    scheme, host = u.scheme.lower(), (u.hostname or "").lower()
-    if scheme not in _DEFAULT_PORT or "@" in u.netloc or not re.fullmatch(r"[a-z0-9]([a-z0-9._-]*[a-z0-9.])?|[0-9a-f:.]*:[0-9a-f:.]*", host):
-        return None
-    return scheme, host, _DEFAULT_PORT[scheme] if port is None else port
-
-
-def _same_origin(a, b):
-    oa = _origin(a)
-    return oa is not None and oa == _origin(b)
-
-
-FOCUS_JS = """(function(kind){
-  function vis(e){var r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.visibility!=='hidden'&&s.display!=='none'&&!e.disabled&&!e.readOnly}
-  var all=[].slice.call(document.querySelectorAll('input')).filter(vis),pw=all.filter(function(e){return e.type==='password'})[0],t=null;
-  if(kind==='password')t=pw;
-  else if(kind==='otp')t=all.filter(function(e){return e.autocomplete==='one-time-code'||/otp|2fa|totp|verif|one.?time|auth.?code/i.test((e.name||'')+' '+(e.id||'')+' '+(e.placeholder||''))})[0];
-  else{var c=all.filter(function(e){return ['text','email','tel',''].indexOf(e.type)>=0});
-    t=c.filter(function(e){return /user|email|login|ident|account/i.test((e.name||'')+' '+(e.id||'')+' '+(e.autocomplete||''))})[0];
-    if(!t&&pw){var i=all.indexOf(pw);for(var k=i-1;k>=0;k--){if(c.indexOf(all[k])>=0){t=all[k];break}}}
-    if(!t&&!pw)t=c[0]}
-  if(!t)return false;t.focus();try{t.select()}catch(e){}return true})"""
-
-
-async def _focus(kind):
-    """Runs FOCUS_JS in an isolated world of the top frame: it shares the DOM with the page but none of its
-    JavaScript, so the page can neither see the script nor swap out what it calls (querySelectorAll, focus, ...).
-    If the browser can't give us that world, nothing runs: never fall back to the page's own world."""
-    tree = await cdp("Page.getFrameTree", timeout=5)
-    fid = (((tree or {}).get("frameTree") or {}).get("frame") or {}).get("id")
-    world = await cdp("Page.createIsolatedWorld", {"frameId": fid, "worldName": "cardhub"}, timeout=5) if fid else None
-    ctx = (world or {}).get("executionContextId")
-    if not ctx:
-        raise RuntimeError("the browser gave no isolated script context for this page")
-    r = await cdp("Runtime.evaluate", {"expression": f"{FOCUS_JS}({json.dumps(kind)})", "contextId": ctx, "returnByValue": True}, timeout=5)
-    return bool(((r or {}).get("result") or {}).get("value"))
-
-
-async def vault_list():
-    from apps import vault
-    origin, host = await _page_origin()
-    r = await vault.vault_io("list")
-    if not r.get("ok"):
-        return {"error": r.get("error") or "The vault isn't available.", "host": host}
-    items = [{"id": i["id"], "label": i.get("label") or host, "hint": (i.get("identifier") or "") + (" · 2FA code" if i.get("has_otp") else "")}
-             for i in r.get("items", []) if i.get("kind") == "login" and not hub._is_api(i) and any(_same_origin(o, origin) for o in (i.get("origins") or [i.get("origin")]))]
-    return {"items": items, "host": host}      # labels and usernames only; never a password
-
-
-async def vault_fill(item_id):
-    """Type a saved login into the page. The secret goes vault -> hub -> browser; the card only gets a status line."""
-    from apps import vault
-    origin, host = await _page_origin()
-    r = await vault.vault_io("resolve", {"id": str(item_id)[:80]})
-    try:
-        if not r.get("ok"):
-            raise web.HTTPBadRequest(text=r.get("error") or "The vault didn't answer.")
-        if hub._is_api(r):
-            raise web.HTTPForbidden(text="That's an API token, not a website login.")
-        if not any(_same_origin(o, origin) for o in (r.get("origins") or [r.get("origin")])):
-            raise web.HTTPForbidden(text=f"That login was saved for a different site, not {host}.")
-        done = []
-        await front()
-        if r.get("identifier") and await _focus("username"):
-            await cdp("Input.insertText", {"text": r["identifier"]}); done.append("username")
-        if r.get("password") and await _focus("password"):
-            await cdp("Input.insertText", {"text": r["password"]}); done.append("password")
-        if r.get("otp") and "password" not in done and await _focus("otp"):
-            await cdp("Input.insertText", {"text": r["otp"]}); done.append("2FA code")
-        hub.emit(CID, "system", f"Filled {' + '.join(done) or 'nothing'} from the vault on {host}")
-        return ("Filled " + " and ".join(done)) if done else "No login fields found on this page"
-    finally:
-        r = None
-
-
 async def act(cid, action, b):
     m = hub.meta(cid)
     if action in ("handback", "giveup"):
@@ -529,10 +433,6 @@ async def act(cid, action, b):
         await connect(b["browser"]); hub.upd(cid, browser=b["browser"]); return "ok"
     if not S.ws or S.ws.closed:
         await connect(m.get("browser"), match=m.get("match"))
-    if action == "vault_list":
-        return json.dumps(await vault_list())
-    if action == "vault_fill":
-        return await vault_fill(b.get("id"))
     if action == "tap":
         t = _sharp["task"]
         if t and not t.done(): t.cancel()

@@ -6,7 +6,9 @@
 # user (service must run as that user, not root). `hermes` is a `#!/bin/sh` wrapper that execs the real (stub)
 # launcher, as on a source install. Also: a hardened service that can't start must stop the install (no silent
 # downgrade; --no-sandbox is the typed opt-out), the "push:" line with and without the mobile connector plugin, the
-# one command left for the owner, and uninstall disabling the plugin as the Hermes owner.
+# optional grant command for the owner, and uninstall leaving the plugin to Hermes. Since 1.3.0 the plugin is "installed
+# from the catalog" by copying plugin/ to <HERMES_HOME>/plugins/live-cards (what `hermes plugins install` produces),
+# and the companion is set up with that copy's companion/setup.sh.
 set -uo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 IMG=hermes-live-cards-test:latest
@@ -24,12 +26,14 @@ start_machine() {
 }
 # copy_repo NAME: the repo to /opt/hermes-live-cards, and `hermes` = a #!/bin/sh wrapper that execs the stub launcher
 copy_repo() {
-  tar -C "$REPO" --exclude=.git --exclude='__pycache__' --exclude=node_modules --exclude=cardhub/config.json --exclude=cardhub/cards --exclude=cardhub/out --exclude=cardhub/data -cf - . \
+  tar -C "$REPO" --exclude=.git --exclude='__pycache__' --exclude=node_modules --exclude=plugin/companion/config.json --exclude=plugin/companion/cards --exclude=plugin/companion/out --exclude=plugin/companion/data -cf - . \
     | docker exec -i "$1" bash -c 'mkdir -p /opt/hermes-live-cards /usr/local/lib/hermes-agent/venv/bin && tar -C /opt/hermes-live-cards -xf -'
   docker cp "$REPO/tests/docker/stub-hermes" "$1:/usr/local/lib/hermes-agent/venv/bin/hermes"
   docker cp "$REPO/tests/docker/hermes-wrapper" "$1:/usr/local/bin/hermes"
   docker exec "$1" chmod +x /usr/local/bin/hermes /usr/local/lib/hermes-agent/venv/bin/hermes
 }
+# install_plugin NAME HERMES_HOME OWNER: what `hermes plugins install live-cards` leaves on disk
+install_plugin() { docker exec "$1" bash -c "mkdir -p $2/plugins && rm -rf $2/plugins/live-cards && cp -R /opt/hermes-live-cards/plugin $2/plugins/live-cards && chown -R $3 $2/plugins"; }
 JOBS='{"jobs":[{"id":"job1","name":"Morning brief","schedule":{"kind":"cron","expr":"0 7 * * *"},"enabled":true,"state":"scheduled","last_status":"ok","last_run_at":"2026-12-13T07:00:00+00:00","next_run_at":"2030-01-01T07:00:00+00:00"},{"id":"job2","name":"Hourly check","schedule":{"kind":"cron","expr":"0 9-17 * * 1-5"},"enabled":true,"state":"scheduled","last_status":"ok"}]}'
 
 step "build image"
@@ -42,15 +46,16 @@ in_c 'echo "systemd: $(systemctl is-system-running)"; . /etc/os-release; echo "$
 
 step "copy repo + fake Hermes (HERMES_HOME=/root/.hermes, stub hermes behind a #!/bin/sh wrapper, two cron jobs)"
 copy_repo "$C"
+install_plugin "$C" /root/.hermes root
 in_c "head -3 /usr/local/bin/hermes && mkdir -p /root/.hermes/cron /root/.hermes/cache/scratch /root/.hermes/skills &&
   echo '# demo report' > /root/.hermes/cache/scratch/report.md && printf 'name,price\nA,1\n' > /root/.hermes/cache/scratch/prices.csv &&
   echo '$JOBS' > /root/.hermes/cron/jobs.json && ls -la /root/.hermes"
 
 step "install WITHOUT --no-tailscale must refuse (no Tailscale here)"
-in_c 'cd /opt/hermes-live-cards && ./install.sh; echo "exit code: $?"'
+in_c 'bash /root/.hermes/plugins/live-cards/companion/setup.sh; echo "exit code: $?"'
 
-step "A. root-owned Hermes: install.sh --no-tailscale"
-in_c 'cd /opt/hermes-live-cards && ./install.sh --no-tailscale > /var/tmp/first.txt 2>&1; RC=$?; cat /var/tmp/first.txt; echo "exit code: $RC"'
+step "A. root-owned Hermes: setup.sh --no-tailscale"
+in_c 'bash /root/.hermes/plugins/live-cards/companion/setup.sh --no-tailscale > /var/tmp/first.txt 2>&1; RC=$?; cat /var/tmp/first.txt; echo "exit code: $RC"'
 
 step "A. found Python through the sh wrapper; sandbox on; push line; the one command left for the owner"
 in_c 'python3 - <<PY
@@ -64,14 +69,14 @@ PY
   P=$(systemctl show hermes-cardhub -p MainPID --value); [ "$(readlink /proc/$P/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ] && echo "PASS the hub really runs in its own mount namespace (sandbox applied)" || echo "FAIL the hub shares PID 1 mount namespace";
   grep -q "starting the service without it" /var/tmp/first.txt && echo "FAIL the sandbox was dropped" || echo "PASS no downgrade message";
   [ "$(grep -c "push unavailable: the official hermes-mobile-app-connector plugin isn.t in /root/.hermes/plugins" /var/tmp/first.txt)" = 2 ] && echo "PASS push unavailable, with the reason and the fix (preflight + summary)" || echo "FAIL push line";
-  grep -A1 "^One step left" /var/tmp/first.txt | tail -1 | grep -qx "  hermes plugins enable live-cards" && [ "$(grep -c "plugins enable live-cards" /var/tmp/first.txt)" = 1 ] && echo "PASS exactly one command left for the owner: hermes plugins enable live-cards" || echo "FAIL one-command";
-  grep -q "^plugins enable live-cards \[as root\]" /root/.hermes/stub-hermes.log && echo "PASS plugin enabled as root (owner of this Hermes home)" || echo "FAIL enable user"'
+  grep -q "Optional: let cards arrive" /var/tmp/first.txt && echo "PASS the optional grant command is named for the owner" || echo "FAIL grant command";
+  grep -q "^plugins enable" /root/.hermes/stub-hermes.log && echo "FAIL the setup enabled the plugin" || echo "PASS the setup never enabled the plugin (Hermes owns that)"'
 in_c 'systemctl status hermes-cardhub --no-pager | head -4; systemctl show hermes-cardhub -p User -p NoNewPrivileges -p ProtectSystem -p PrivateTmp;
-  ls -la /root/.hermes/cardhub | head -20; ls /root/.hermes/plugins/live-cards /root/.hermes/skills/live-cards;
-  grep -c "{{" /root/.hermes/skills/live-cards/SKILL.md; grep "plugins" /root/.hermes/stub-hermes.log'
+  ls -la /root/.hermes/cardhub | head -20; ls /root/.hermes/plugins/live-cards; test -e /root/.hermes/skills/live-cards && echo "FAIL a skill copy" || echo "PASS no skill copy (it comes with the plugin)";
+  test -e /root/.hermes/plugins/live-cards/cardhub.json && echo "FAIL wrote into the plugin" || echo "PASS nothing written into the plugin"; grep "plugins" /root/.hermes/stub-hermes.log'
 
-step "A. install.sh printed, per card, ready or needs setup + the reason"
-in_c 'cd /opt/hermes-live-cards && ./install.sh --no-tailscale > /var/tmp/cards.txt 2>&1; grep -E "^  (core|recommended|extra) " /var/tmp/cards.txt;
+step "A. setup.sh printed, per card, ready or needs setup + the reason"
+in_c 'bash /root/.hermes/plugins/live-cards/companion/setup.sh --no-tailscale > /var/tmp/cards.txt 2>&1; grep -E "^  (core|recommended|extra) " /var/tmp/cards.txt;
   grep -q "core *Calls *hidden until set up (Calls: phone calls on your behalf (needs Twilio + ElevenLabs))" /var/tmp/cards.txt && ! grep -q "core *Calls *needs setup" /var/tmp/cards.txt && echo "PASS Calls: hidden until set up, one quiet line, no needs-setup nag" || echo "FAIL Calls line";
   grep -qi "claude usage" /var/tmp/cards.txt && echo "FAIL the cut Claude usage card is still listed" || echo "PASS no Claude usage card";
   grep -q "core *Needs you *ready" /var/tmp/cards.txt && echo "PASS Needs you: ready" || echo "FAIL inbox line";
@@ -113,12 +118,12 @@ in_c 'cd /opt/hermes-live-cards && TMPDIR=/var/tmp PYTHONDONTWRITEBYTECODE=1 pyt
 step "A. demo card, as INSTALL_PROMPT asks the user's Hermes to post"
 in_c 'python3 /root/.hermes/cardhub/card.py new --title "Live cards are working"'
 
-step "A. re-run install.sh (idempotent: keys and port kept; sandbox back on) + example app dir + takeover opt-in"
+step "A. re-run setup.sh (idempotent: keys and port kept; sandbox back on) + example app dir + takeover opt-in"
 in_c 'K1=$(python3 -c "import json;c=json.load(open(\"/root/.hermes/cardhub/config.json\"));print(c[\"admin_key\"]+c[\"card_secret\"])");
   python3 - <<PY
 import json; p="/root/.hermes/cardhub/config.json"; c=json.load(open(p)); c["app_dirs"]=["/opt/hermes-live-cards/examples/hello"]; json.dump(c,open(p,"w"),indent=2)
 PY
-  cd /opt/hermes-live-cards && ./install.sh --no-tailscale --enable-takeover | tail -16;
+  bash /root/.hermes/plugins/live-cards/companion/setup.sh --no-tailscale --enable-takeover | tail -16;
   K2=$(python3 -c "import json;c=json.load(open(\"/root/.hermes/cardhub/config.json\"));print(c[\"admin_key\"]+c[\"card_secret\"])");
   [ "$K1" = "$K2" ] && echo "PASS keys kept across re-install" || echo "FAIL keys changed";
   python3 -c "import json;c=json.load(open(\"/root/.hermes/cardhub/config.json\"));print(\"config:\",{k:c[k] for k in (\"port\",\"base\",\"apps\",\"app_dirs\")})";
@@ -130,16 +135,15 @@ step "A. upgrade from the old single-key config: the shared key is retired"
 in_c 'python3 - <<PY
 import json; p="/root/.hermes/cardhub/config.json"; c=json.load(open(p)); c.pop("admin_key"); c.pop("card_secret"); c["widget_key"]="old-shared-key-that-was-in-every-card"; c["open_reads"]=True; json.dump(c,open(p,"w"),indent=2)
 PY
-  cd /opt/hermes-live-cards && ./install.sh --no-tailscale 2>&1 | grep -i "config:\|legacy\|Upgraded";
+  bash /root/.hermes/plugins/live-cards/companion/setup.sh --no-tailscale 2>&1 | grep -i "config:\|legacy\|Upgraded";
   python3 -c "import json;c=json.load(open(\"/root/.hermes/cardhub/config.json\"));print(\"PASS legacy key removed, new keys generated\" if \"widget_key\" not in c and \"open_reads\" not in c and len(c[\"admin_key\"])>=32 else \"FAIL\")"'
 
 step "A. uninstall.sh"
 in_c '/root/.hermes/cardhub/uninstall.sh; echo "exit code: $?";
   systemctl status hermes-cardhub --no-pager 2>&1 | head -2;
   ls /root/.hermes /root/.hermes/plugins; test -e /root/.hermes/cardhub && echo "FAIL cardhub dir still there" || echo "PASS cardhub dir removed";
-  test -e /root/.hermes/skills/live-cards && echo "FAIL skill still there" || echo "PASS skill removed";
-  test -e /root/.hermes/plugins/live-cards && echo "FAIL plugin still there" || echo "PASS plugin removed";
-  grep -q "^plugins disable live-cards \[as root\]" /root/.hermes/stub-hermes.log && echo "PASS plugin disabled in the root Hermes" || echo "FAIL plugin not disabled";
+  test -e /root/.hermes/plugins/live-cards/plugin.yaml && echo "PASS the plugin is left to Hermes (hermes plugins remove)" || echo "FAIL uninstall removed the plugin";
+  grep -q "^plugins disable" /root/.hermes/stub-hermes.log && echo "FAIL uninstall disabled the plugin" || echo "PASS uninstall never touched the plugin";
   test -e /etc/systemd/system/hermes-cardhub.service && echo "FAIL unit still there" || echo "PASS unit removed";
   python3 -c "import urllib.request;urllib.request.urlopen(\"http://127.0.0.1:8663/health\",timeout=2)" 2>/dev/null && echo "FAIL still listening" || echo "PASS nothing listening on 8663"'
 
@@ -148,15 +152,16 @@ in_c "useradd -m hermes && mkdir -p /home/hermes/.hermes/cron /home/hermes/.herm
   echo '# report' > /home/hermes/.hermes/cache/scratch/report.md &&
   printf 'name: hermes-mobile-app-connector\nversion: \"2.0.2\"\n' > /home/hermes/.hermes/plugins/hermes-mobile-app-connector/plugin.yaml &&
   printf 'plugins:\n  enabled:\n  - hermes-mobile-app-connector\n' > /home/hermes/.hermes/config.yaml && chown -R hermes:hermes /home/hermes/.hermes"
-in_c 'cd /opt/hermes-live-cards && ./install.sh --no-tailscale --hermes-home /home/hermes/.hermes > /var/tmp/user.txt 2>&1; RC=$?; grep -v "^$" /var/tmp/user.txt; echo "exit code: $RC"'
+install_plugin "$C" /home/hermes/.hermes hermes:hermes
+in_c 'bash /home/hermes/.hermes/plugins/live-cards/companion/setup.sh --no-tailscale --hermes-home /home/hermes/.hermes > /var/tmp/user.txt 2>&1; RC=$?; grep -v "^$" /var/tmp/user.txt; echo "exit code: $RC"'
 in_c '[ "$(grep -c "push: available via push (hermes-mobile-app-connector 2.0.2" /var/tmp/user.txt)" = 2 ] && echo "PASS push: available via push (preflight + summary)" || echo "FAIL push line";
   python3 -c "import json;c=json.load(open(\"/home/hermes/.hermes/cardhub/config.json\"));print(\"PASS\" if c.get(\"push_target\")==[\"push\"] else \"FAIL\",\"config push_target ->\",c.get(\"push_target\"))";
-  grep -q "^plugins enable live-cards \[as hermes\]" /home/hermes/.hermes/stub-hermes.log && echo "PASS plugin enabled as hermes, the owner" || echo "FAIL enable user";
-  grep -A1 "^One step left" /var/tmp/user.txt | tail -1;
+  grep -q "^plugins list --json \[as hermes\]" /home/hermes/.hermes/stub-hermes.log && echo "PASS asked Hermes about the plugin as hermes, the owner" || echo "FAIL list user";
+  grep -q "^plugins enable" /home/hermes/.hermes/stub-hermes.log && echo "FAIL the setup enabled the plugin" || echo "PASS the setup never enabled the plugin";
   python3 - <<PY
 import json; p="/home/hermes/.hermes/cardhub/config.json"; c=json.load(open(p)); c["push_target"]=["telegram","push"]; json.dump(c,open(p,"w"),indent=2)
 PY
-  cd /opt/hermes-live-cards && ./install.sh --no-tailscale --hermes-home /home/hermes/.hermes 2>&1 | grep "push"; 
+  bash /home/hermes/.hermes/plugins/live-cards/companion/setup.sh --no-tailscale --hermes-home /home/hermes/.hermes 2>&1 | grep "push"; 
   python3 -c "import json;c=json.load(open(\"/home/hermes/.hermes/cardhub/config.json\"));print(\"PASS\" if c.get(\"push_target\")==[\"telegram\",\"push\"] else \"FAIL\",\"re-install kept my push_target ->\",c.get(\"push_target\"))"'
 in_c 'systemctl show hermes-cardhub -p User -p Group; PID=$(systemctl show hermes-cardhub -p MainPID --value);
   U=$(ps -o user= -p "$PID" | tr -d " "); [ "$U" = hermes ] && echo "PASS hub process runs as $U (pid $PID), not root" || echo "FAIL hub process runs as $U";
@@ -166,21 +171,20 @@ in_c 'cd /opt/hermes-live-cards && runuser -u hermes -- python3 tests/check_card
 in_c 'runuser -u hermes -- python3 /home/hermes/.hermes/cardhub/card.py open routines; F=$(ls -t /home/hermes/.hermes/cardhub/out/routines*.html | head -1);
   stat -c "card file %n: owner %U mode %a" "$F"; runuser -u nobody -- cat "$F" >/dev/null 2>&1 && echo "FAIL another user can read the card file" || echo "PASS another local user cannot read the card file";
   runuser -u nobody -- cat /home/hermes/.hermes/cardhub/config.json >/dev/null 2>&1 && echo "FAIL another user can read config.json" || echo "PASS another local user cannot read config.json"'
-step "B. uninstall.sh, run by root: the plugin is disabled as hermes, in that user Hermes home"
-in_c 'N=$(grep -c "plugins disable" /root/.hermes/stub-hermes.log);
-  /home/hermes/.hermes/cardhub/uninstall.sh 2>&1 | tail -4; test -e /home/hermes/.hermes/cardhub && echo "FAIL dir still there" || echo "PASS user install removed";
-  tail -1 /home/hermes/.hermes/stub-hermes.log;
-  grep -q "^plugins disable live-cards \[as hermes\]" /home/hermes/.hermes/stub-hermes.log && echo "PASS disable ran as hermes (not as root, who ran uninstall)" || echo "FAIL disable did not run as hermes";
-  [ "$N" = "$(grep -c "plugins disable" /root/.hermes/stub-hermes.log)" ] && echo "PASS the root Hermes home was not touched" || echo "FAIL the root Hermes home was touched"'
+step "B. uninstall.sh, run by root: removes the service only"
+in_c '/home/hermes/.hermes/cardhub/uninstall.sh 2>&1 | tail -4; test -e /home/hermes/.hermes/cardhub && echo "FAIL dir still there" || echo "PASS user install removed";
+  test -e /home/hermes/.hermes/plugins/live-cards/plugin.yaml && echo "PASS the plugin is left to Hermes" || echo "FAIL the plugin was removed";
+  grep -q "^plugins disable" /home/hermes/.hermes/stub-hermes.log && echo "FAIL uninstall disabled the plugin" || echo "PASS uninstall never touched the plugin"'
 
-step "C. a machine that cannot run the sandbox (plain unprivileged container): install.sh must stop, not downgrade"
+step "C. a machine that cannot run the sandbox (plain unprivileged container): setup.sh must stop, not downgrade"
 docker rm -f "$C" >/dev/null 2>&1
 start_machine "$C2" || exit 1
 copy_repo "$C2"
+install_plugin "$C2" /root/.hermes root
 in_c2() { docker exec "$C2" bash -lc "$*"; }
 in_c2 "mkdir -p /root/.hermes/cron && echo '$JOBS' > /root/.hermes/cron/jobs.json"
-in_c2 'cd /opt/hermes-live-cards && ./install.sh --no-tailscale > /var/tmp/hard.txt 2>&1; RC=$?; grep -v "Scheduled restart\|Started hermes\|Failed with result" /var/tmp/hard.txt | tail -14; echo "exit code: $RC";
-  [ "$RC" != 0 ] && echo "PASS install.sh exited non-zero" || echo "FAIL install.sh exited 0";
+in_c2 'bash /root/.hermes/plugins/live-cards/companion/setup.sh --no-tailscale > /var/tmp/hard.txt 2>&1; RC=$?; grep -v "Scheduled restart\|Started hermes\|Failed with result" /var/tmp/hard.txt | tail -14; echo "exit code: $RC";
+  [ "$RC" != 0 ] && echo "PASS setup.sh exited non-zero" || echo "FAIL setup.sh exited 0";
   grep -q "The hardened service did not start. systemd says: Failed " /var/tmp/hard.txt && echo "PASS it says why (the failing line from the journal)" || echo "FAIL no reason";
   grep -q "starting the service without it" /var/tmp/hard.txt && echo "FAIL it downgraded by itself" || echo "PASS no silent downgrade";
   grep -q -- "--no-sandbox" /var/tmp/hard.txt && echo "PASS it names the opt-out flag" || echo "FAIL no opt-out named";
@@ -189,12 +193,12 @@ in_c2 'cd /opt/hermes-live-cards && ./install.sh --no-tailscale > /var/tmp/hard.
   systemctl is-active --quiet hermes-cardhub && echo "FAIL service is running" || echo "PASS service is stopped (is-enabled: $(systemctl is-enabled hermes-cardhub 2>&1))"'
 
 step "C. --no-sandbox is the explicit opt-out (and --help says so)"
-in_c2 'cd /opt/hermes-live-cards && ./install.sh --help | grep -A3 -- "--no-sandbox";
-  ./install.sh --no-tailscale --no-sandbox > /var/tmp/nosb.txt 2>&1; echo "exit code: $?"; grep -i "sandbox" /var/tmp/nosb.txt;
+in_c2 'bash /root/.hermes/plugins/live-cards/companion/setup.sh --help | grep -A3 -- "--no-sandbox";
+  bash /root/.hermes/plugins/live-cards/companion/setup.sh --no-tailscale --no-sandbox > /var/tmp/nosb.txt 2>&1; echo "exit code: $?"; grep -i "sandbox" /var/tmp/nosb.txt;
   grep -q "Protect\|PrivateTmp" /etc/systemd/system/hermes-cardhub.service && echo "FAIL sandbox lines still in the unit" || echo "PASS unit written without the sandbox, on request";
   grep -q "NoNewPrivileges=true" /etc/systemd/system/hermes-cardhub.service && grep -q "systemd sandbox OFF (--no-sandbox)" /var/tmp/nosb.txt && echo "PASS reported as OFF in the summary; NoNewPrivileges kept" || echo "FAIL not reported";
   python3 -c "import urllib.request;print(\"PASS hub answers:\", urllib.request.urlopen(\"http://127.0.0.1:8663/health\",timeout=3).read().decode()[:60])" 2>/dev/null || echo "FAIL hub not up";
-  ./install.sh --no-tailscale > /var/tmp/again.txt 2>&1; RC=$?; [ "$RC" != 0 ] && grep -q "The hardened service did not start" /var/tmp/again.txt && echo "PASS a later plain re-install does not remember the opt-out: it stops again (exit $RC)" || echo "FAIL the opt-out stuck"'
+  bash /root/.hermes/plugins/live-cards/companion/setup.sh --no-tailscale > /var/tmp/again.txt 2>&1; RC=$?; [ "$RC" != 0 ] && grep -q "The hardened service did not start" /var/tmp/again.txt && echo "PASS a later plain re-install does not remember the opt-out: it stops again (exit $RC)" || echo "FAIL the opt-out stuck"'
 
 step "remove containers"
 cleanup; docker ps -a --filter name="$C" --format '{{.Names}}' | grep -q . && echo "container still present" || echo "containers $C, $C2 removed"

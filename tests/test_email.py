@@ -183,29 +183,19 @@ class TestVaultSecretForm(unittest.TestCase):
     def saved(self):
         return json.loads((self.hub.tmp / "agentdir" / "vault.json").read_text())
 
-    def test_a_pasted_secret_is_entered_once(self):
-        vid, hd = self.open(kind="secret", origin="https://api.service.example", label="Service API key")
-        self.assertEqual(self.hub.poll(vid)["state"]["identifier_label"], "")
-        st, r = self.hub.card(vid, f"/x/vault/submit/{vid}", {"password": "tok-9f3a-pasted-once"}, headers=hd)
-        self.assertTrue(r.get("ok"), r)
-        rec = self.saved()[-1]
-        # an API token is filed as its own kind: under a reserved .invalid address no page can have, never as a login for the site
-        self.assertRegex(rec["origin"], r"^https://api-service-example-[0-9a-f]{12}\.api-token\.invalid$")
-        self.assertEqual((rec["kind"], rec["label"], rec["secret"]["password"]), ("login", "API token: Service API key", "tok-9f3a-pasted-once"))
-        for f in list(self.hub.state.rglob("*.json")) + list(self.hub.state.rglob("*.jsonl")) + [self.hub.tmp / "hub.log"]:
-            self.assertNotIn("tok-9f3a-pasted-once", f.read_text(), f"secret leaked into {f.name}")
+    def test_tokens_are_not_vault_cards_any_more(self):
+        """1.3: API tokens are Hermes plugin settings (read with get_secret), so the vault card refuses kind=secret."""
+        st, d = self.hub.admin("/x/vault/open", {"kind": "secret", "origin": "https://api.service.example", "label": "Service API key"})
+        self.assertEqual(st, 400); self.assertIn("plugins config live-cards", d)
 
-    def test_identifier_label_asks_for_the_id_that_goes_with_the_secret(self):
-        vid, hd = self.open(kind="secret", origin="https://api.voice.example", label="Voice account", identifier_label="Account SID" + "x" * 80)
-        s = self.hub.poll(vid)["state"]
-        self.assertEqual(len(s["identifier_label"]), 40); self.assertTrue(s["identifier_label"].startswith("Account SID"))
-        st, r = self.hub.card(vid, f"/x/vault/submit/{vid}", {"password": "auth-token-1"}, headers=hd)
-        self.assertFalse(r.get("ok")); self.assertIn("Enter the Account SID", r["error"])
-        st, r = self.hub.card(vid, f"/x/vault/submit/{vid}", {"identifier": "AC0000000000", "password": "auth-token-1"}, headers=hd)
+    def test_a_login_goes_into_the_vault_and_nowhere_else(self):
+        vid, hd = self.open(kind="login", origin="https://Shop.Example:443/login", label="Shop")
+        st, r = self.hub.card(vid, f"/x/vault/submit/{vid}", {"identifier": "sam@example.com", "password": "pw-9f3a", "password2": "pw-9f3a"}, headers=hd)
         self.assertTrue(r.get("ok"), r)
         rec = self.saved()[-1]
-        self.assertEqual((rec["secret"]["identifier"], rec["secret"]["password"]), ("AC0000000000", "auth-token-1"))
-        self.assertEqual(self.hub.poll(vid)["state"]["identifier"], "AC0000000000")
+        self.assertEqual((rec["kind"], rec["origin"], rec["secret"]["password"]), ("login", "https://shop.example", "pw-9f3a"))
+        for f in list(self.hub.state.rglob("*.json")) + list(self.hub.state.rglob("*.jsonl")) + [self.hub.tmp / "hub.log"]:
+            self.assertNotIn("pw-9f3a", f.read_text(), f"secret leaked into {f.name}")
 
     def test_a_login_is_still_typed_twice_and_ignores_identifier_label(self):
         vid, hd = self.open(kind="login", origin="https://shop.example", label="Shop", identifier_label="Account SID")

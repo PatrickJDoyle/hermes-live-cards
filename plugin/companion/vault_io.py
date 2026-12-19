@@ -1,19 +1,15 @@
 #!/usr/bin/env python3
-"""The only code that touches the Hermes vault. Run by the hub with the Hermes agent's own python;
-HERMES_AGENT_DIR (the folder that contains the `agent` package) is put on sys.path.
+"""The only code that touches the Hermes vault, and it only ever writes to it. Run by the hub with the
+Hermes agent's own python; HERMES_AGENT_DIR (the folder that contains the `agent` package) is put on sys.path.
+Uses agent.vault_store.VaultStore (add_item): Hermes' own vault code, not yet on its public plugin API
+list. Nothing here reads a password, token or card number back out of the vault.
 
   vault_io.py save      payload JSON on STDIN (never argv) -> {"ok", "handle", "label", "identifier"}
-  vault_io.py list      -> {"ok", "items": [{id, kind, label, origin, origins, identifier, has_otp, created_at}]}   (metadata only)
-  vault_io.py resolve   {"id": ...} on STDIN -> {"ok", "identifier", "password", "otp"} on STDOUT, read by the hub
-                        over a pipe and typed into the browser server-side. Never logged, never sent to a card.
 
-No vault module available -> {"ok": false, "error": ...}; nothing is saved or revealed.
+No vault module available -> {"ok": false, "error": ...}; nothing is saved.
 
 save kinds:
   login   {kind, origin, label, identifier, password}
-  secret  {kind, origin, label, identifier?, password}   (API/bot tokens. Hermes' vault has no kind for them, so the
-          hub passes `origin` already rewritten to its reserved <name>.api-token.invalid address (hub.api_origin): the
-          item is a "login" no page can ever match, so no browser tool or takeover card can offer or fill it.)
   payment {kind, label(nick), name, num, mm, yy, cvc, pc?}
 """
 import json, os, re, sys
@@ -54,7 +50,7 @@ def luhn(n):
 
 def save(d):
     kind = d.get("kind")
-    if kind in ("login", "secret"):
+    if kind == "login":
         ident = (d.get("identifier") or "").strip() or ("token@" + re.sub(r"^https?://", "", d.get("origin", "")).split("/")[0])
         pw = d.get("password") or ""
         if not pw:
@@ -91,41 +87,11 @@ def save(d):
     fail("Unknown kind.")
 
 
-def listing():
-    items = []
-    for m in VaultStore().list_items():
-        items.append({"id": m.id, "kind": m.kind, "label": m.label, "origin": m.origin,
-                      "origins": list(getattr(m, "allowed_origins", ()) or ()) or ([m.origin] if m.origin else []),
-                      "identifier": getattr(m, "identifier", None), "has_otp": bool(getattr(m, "has_otp", False)),
-                      "created_at": getattr(m, "created_at", None)})
-    out({"ok": True, "items": items})
-
-
-def resolve(d):
-    store = VaultStore()
-    meta = store.get_meta(str(d.get("id") or ""))
-    if meta is None or meta.kind != "login":
-        fail("No such login in the vault.")
-    sec = store.resolve_secret(meta.id)
-    otp = ""
-    if sec.get("otp_secret"):
-        try:
-            from agent.vault_store import totp_now
-            otp = totp_now(sec["otp_secret"])
-        except Exception:
-            otp = ""
-    out({"ok": True, "origin": meta.origin, "origins": list(getattr(meta, "allowed_origins", ()) or ()) or [meta.origin],
-         "identifier": getattr(meta, "identifier", "") or "", "password": sec.get("password") or "", "otp": otp})
-
-
 cmd = sys.argv[1] if len(sys.argv) > 1 else "save"
 try:
-    if cmd == "list":
-        listing()
-    payload = json.loads(sys.stdin.read(8192) or "{}")
-    if cmd == "resolve":
-        resolve(payload)
-    save(payload)
+    if cmd != "save":
+        fail("Unknown command.")
+    save(json.loads(sys.stdin.read(8192) or "{}"))
 except SystemExit:
     raise
 except Exception as e:      # never echo the payload; the exception type is enough to debug

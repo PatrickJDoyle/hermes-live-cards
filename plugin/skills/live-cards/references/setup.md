@@ -9,11 +9,13 @@ Read this when a card shows **Set up**, when the user taps "Set this up with Her
    plain values you may save. Don't guess from memory what is configured.
 2. Go **one step at a time**. Give one instruction, wait for the user to say it's done (or paste the id you asked
    for), then give the next. Say in one sentence why each thing is needed. Don't paste the whole section at them.
-3. **Secrets never go through the chat.** For a password, API key, auth token or private link, open a vault card:
-   `card_vault {action:"open", kind:"secret", origin:"<the origin given below>", label:"<what it is>"}`, then
-   `card_vault {action:"wait", id}`. The user types or pastes it into the card. Never ask them to send one in a
-   message, never read one back. If one lands in the chat anyway, tell them to revoke it and create a new one.
-   The `origin` matters: a card finds its token by that exact origin, and only ever sends it there.
+3. **Secrets never go through the chat.** An API key, auth token or private link that a card needs is one of the
+   live-cards plugin's own settings, which the **user** enters in Hermes' plugin settings (`hermes plugins config live-cards` in a terminal on the server, or the Hermes Desktop: Settings → Plugins → Live Cards). Each card's section names the setting
+   (`LIVE_CARDS_…`). Hermes stores it, masked, and the plugin reads it through Hermes; it is never shown to you. After
+   they save it, ask them to restart Hermes, then run the check. Never ask them to send a secret in a message, never
+   read one back, never write it into a file for them. If one lands in the chat anyway, tell them to revoke it and
+   create a new one. (Website logins and payment cards are different: those go into Hermes' vault through
+   `card_vault`, see "vault" below.)
 4. Plain values (ids, phone numbers, repo names): `card_setup {action:"set", app, values:{id: value}}`. Only ids in
    `settable` are accepted; anything that looks like a key or a command is refused on purpose.
 5. Things that are commands or service URLs live in the service's `config.json` on the server (the section says which).
@@ -21,11 +23,12 @@ Read this when a card shows **Set up**, when the user taps "Set this up with Her
    holds the service's keys.
 6. `card_setup {action:"check", app}` runs the real checks. When it says ready, tell the user and show the card.
 7. Extras are off until switched on: `card_setup {action:"enable", app}` or the switch in the Cards card
-   (`show_card card=cards`). Browser takeover is not set up this way: only `install.sh --enable-takeover` on the server.
+   (`show_card card=cards`). Browser takeover is not set up this way: only the card service's own
+   `setup.sh --enable-takeover`, run by the owner on the server.
 
 Optional items only add a section to a card that already works. Offer them once; don't insist.
-If this Hermes has no vault module, vault cards can't save: tell the user, and use the `"secrets"` block of
-`config.json` instead (see the service README), editing the file on the server yourself only if they ask.
+If the card service isn't set up at all (a tool answers that it isn't), that is a separate step the owner runs on the
+server: the plugin's README, "Set up the card service". Tell them; don't run it for them unless they ask.
 
 ## calls: Calls
 
@@ -46,12 +49,10 @@ Walk the user through it one step at a time. Wait for each step before the next.
 
 1. **Twilio account and number.** They sign up at twilio.com and buy a voice-capable phone number (trial accounts
    can only call verified numbers). They need the Account SID and Auth Token from the Twilio console home page.
-2. **Save the Twilio credentials, through the vault, never the chat:**
-   `card_vault {action:"open", kind:"secret", origin:"https://api.twilio.com", label:"Twilio", identifier_label:"Account SID"}`
-   then `card_vault wait`. The Account SID goes in the first field, the Auth Token in the secret field.
+2. **The Twilio credentials go into Hermes, never the chat:** the user enters the Account SID as
+   `LIVE_CARDS_TWILIO_ACCOUNT_SID` and the Auth Token as `LIVE_CARDS_TWILIO_AUTH_TOKEN` in Hermes' plugin settings (`hermes plugins config live-cards` in a terminal on the server, or the Hermes Desktop: Settings → Plugins → Live Cards).
 3. **ElevenLabs API key.** In ElevenLabs: Developers, API keys, create a key that can use Agents (Conversational AI)
-   with write access. Save it:
-   `card_vault {action:"open", kind:"secret", origin:"https://api.elevenlabs.io", label:"ElevenLabs API key"}`.
+   with write access. The user enters it as `LIVE_CARDS_ELEVENLABS_API_KEY` in the same place, then restarts Hermes.
 4. **Create the agent.** In ElevenLabs Agents, create a blank agent. Voice and language are the user's choice. Its
    own first message and prompt do not matter: each call replaces them. Then, in the agent's **Security** tab, turn
    on the overrides for **First message** and **System prompt**. This is required: without them the card refuses to
@@ -98,25 +99,23 @@ this machine. There are two, and without either the card simply does not offer i
 - One call at a time. A call is cut off after 20 minutes (`calls.max_minutes` in config.json).
 - Server-side only, in config.json: `calls.provider`, `calls.elevenlabs_url`, `calls.twilio_url`, and
   `calls.skip_override_check` (only for an agent whose own fixed first message already says it is an AI).
-- No Hermes vault on this install? Then the two secrets go in config.json (mode 0600) under
-  `"secrets": {"https://api.twilio.com": {"identifier": "<Account SID>", "password": "<Auth Token>"},
-  "https://api.elevenlabs.io": {"password": "<API key>"}}`, typed by the user on the server, never in chat.
+- Twilio's credentials are only ever sent to Twilio, ElevenLabs' key only to ElevenLabs.
 
 ## email: Email triage
 
-**What it does.** Sorts the user's unread mail into "Needs a reply", "To read", "FYI" and "Junk". The card has no mailbox access of its own: each triage is one background Hermes run that uses *your* mail tool. By default the run has your Hermes at full power and is told to only read. With `"email": {"read_only": true}` in config.json it is read-only by construction: the live-cards plugin refuses every tool in that run except read-only mail tools (an MCP or connector tool whose name says it reads: search, list, get, fetch; never send, reply, draft, label, archive, delete), and triage does not run at all if the plugin is not connected. "Draft reply" opens a normal Draft card; its Send is the approval.
+**What it does.** Sorts the user's unread mail into "Needs a reply", "To read", "FYI" and "Junk". The card has no mailbox access of its own: each triage is one background Hermes run that uses *your* mail tool. By default the run has your Hermes at full power and is told to only read. With `"email": {"read_only": true}` in the card service's config.json it is read-only by construction: the live-cards plugin refuses every tool in that run that is not on its read-only list (exact tool names: the ones the owner lists in the plugin's `read_only_tools` setting, plus `skills_list` and `skill_view`), and triage does not run at all if the plugin is not connected. "Draft reply" opens a normal Draft card; its Send is the approval.
 
 **Needs (both required):**
 
 | id | What | How to check |
 |---|---|---|
-| `api` | Hermes API server key | `card_setup {action:"check", app:"email"}` shows `api` ok. If not: `API_SERVER_KEY` must be set in `<HERMES_HOME>/.env` and Hermes restarted, then `./install.sh` re-run from the repo so cardhub picks the key up. Tell the user exactly that; do not edit cardhub's `config.json` yourself. |
+| `api` | Hermes API server key | `card_setup {action:"check", app:"email"}` shows `api` ok. If not: Hermes' API server must be on (Hermes' own `API_SERVER_KEY` setting, see Hermes' docs) and Hermes restarted. The plugin reads the key inside Hermes and hands it to the card service; there is nothing to copy. Tell the user exactly that; never ask for the key. |
 | `mail` | A mail connection in Hermes | You must be able to list the user's unread mail with a tool you already have. |
 
 **Walk the user through `mail`, one step at a time:**
 
 1. Look at your own tools. If you already have a working mail tool (for example a Composio Gmail connection, or any IMAP/Gmail/Outlook tool), go to step 3.
-2. If you have none, help the user connect one. With Composio: they open their Composio dashboard, add the Gmail (or Outlook) toolkit, sign in to the mailbox in the browser window Composio opens, and enable that toolkit for this Hermes. Anything they must type that is secret (an app password, an API key) goes through `card_vault`, never the chat. Sign-in pages are theirs to complete; do not ask for their mail password.
+2. If you have none, help the user connect one. With Composio: they open their Composio dashboard, add the Gmail (or Outlook) toolkit, sign in to the mailbox in the browser window Composio opens, and enable that toolkit for this Hermes. Anything they must type that is secret (an app password, an API key) goes into that service's own settings, never the chat. Sign-in pages are theirs to complete; do not ask for their mail password.
 3. **Prove it works before saving anything:** list one unread email (subject and sender only) and show the user that line. If the call fails, fix the connection first.
 4. Save the name of the tool you used: `card_setup {action:"set", app:"email", values:{mail_tool:"Composio Gmail"}}`. Optional values: `account` (which address, if you have several), `days` (look back, 1 to 14, default 2), `max_items` (5 to 50, default 20).
 5. `card_setup {action:"check", app:"email"}` must report `ready: true`. Then `show_card {card:"email"}` and tell the user to tap **Triage now** (or trigger the first one for them with `card_do {card:"email", action:"triage"}`).
@@ -125,7 +124,7 @@ this machine. There are two, and without either the card simply does not offer i
 
 **If it says "Triage didn't run":** the plugin's guard is not in place (the plugin is disabled, Hermes was just restarted, or this Hermes cannot pin a run's session). Check `hermes plugins list` shows live-cards enabled, wait a minute, try again.
 
-**If the mail tool is refused during the run:** the tool's name does not show that it only reads (for example one "execute anything" tool, or mail through a terminal command). The server's owner can allow one exact tool name in cardhub's `config.json`: `"email": {"read_tools": ["<exact tool name>"]}`, then `card_setup reload`. Only list a tool that cannot change the mailbox.
+**If the mail tool is refused during the run:** it is not on the read-only list. The owner adds the exact name of each tool that only reads mail (list, search, get one message) to the plugin's `read_only_tools` setting (`hermes plugins config live-cards`), then restarts Hermes. Only list a tool that cannot change the mailbox: never one that sends, drafts, labels, archives or deletes, and never a general "execute anything" tool or the terminal.
 
 **If it says "Hermes didn't answer with a list of emails":** the run answered with prose. Run the triage again; if it keeps happening, check the mail tool still works (step 3).
 
@@ -137,24 +136,24 @@ this machine. There are two, and without either the card simply does not offer i
 
 | id | What | Saved how |
 |---|---|---|
-| `calendar` | Today's events | a private calendar feed link (ICS), through a vault card |
+| `calendar` | Today's events | a private calendar feed link (ICS), entered by the user as `LIVE_CARDS_CALENDAR_ICS_URL` in Hermes' plugin settings |
 | `location` | Weather for one place | `card_setup` values `place`, `lat`, `lon` |
 
 ### Calendar: a private feed link (ICS)
 
-Every calendar service can give a private, read-only link to a calendar in iCal/ICS format. That link works like a password (anyone who has it can read the calendar), so it is **never pasted into the chat**: the user pastes it into a vault card.
+Every calendar service can give a private, read-only link to a calendar in iCal/ICS format. That link works like a password (anyone who has it can read the calendar), so it is **never pasted into the chat**: the user enters it in Hermes' plugin settings.
 
 1. Tell the user where to copy the link:
    - **Google Calendar** (on a computer): Settings → pick the calendar under "Settings for my calendars" → "Integrate calendar" → **Secret address in iCal format** → copy.
    - **iCloud Calendar**: in the Calendar app or icloud.com, share the calendar as a **Public Calendar** and copy the link (it starts with `webcal://`, which is fine). Note for them: an iCloud public link is unlisted but not revocable without unsharing.
    - **Outlook.com / Microsoft 365**: Settings → Calendar → Shared calendars → "Publish a calendar" → choose the calendar, "Can view all details" → Publish → copy the **ICS** link.
    - **Fastmail, Proton, Nextcloud and others**: look for "share / export / subscribe link (ICS)".
-2. Open the form: `card_vault {action:"open", kind:"secret", origin:"https://calendar-feed.invalid", label:"Calendar feed link"}`. The origin is a fixed marker, not a real site: use it exactly. The user pastes the link once and taps Save.
-3. `card_vault {action:"wait", id}` until `SAVED`, then `card_setup {action:"check", app:"today"}`: `calendar` is now ok. Events appear on the card within a few seconds (tap the ↻ on the card to refresh; the feed is re-read every 10 minutes).
+2. The user pastes the link as `LIVE_CARDS_CALENDAR_ICS_URL` in Hermes' plugin settings (`hermes plugins config live-cards` in a terminal on the server, or the Hermes Desktop: Settings → Plugins → Live Cards), then restarts Hermes.
+3. `card_setup {action:"check", app:"today"}`: `calendar` is now ok. Events appear on the card within a few seconds (tap the ↻ on the card to refresh; the feed is re-read every 10 minutes).
 
 One feed is read. If the user has several calendars, pick the one they live in, or have them combine calendars on the service's side. Repeating events are understood. If the card says the feed "answered 404", the link was reset on the service: repeat steps 1 to 3 with the new link.
 
-If this Hermes has no vault (the vault card says it can't save), the owner can instead put a command in cardhub's `config.json` under `"today": {"calendar_command": "..."}` that prints today's events as JSON, then `card_setup {action:"reload"}`. That key is config-only on purpose; do not try to set it with `card_setup`.
+Instead of a feed, the owner can put a command in the card service's `config.json` under `"today": {"calendar_command": "..."}` that prints today's events as JSON, then `card_setup {action:"reload"}`. That key is config-only on purpose; do not try to set it with `card_setup`.
 
 ### Weather: a place
 
@@ -164,26 +163,18 @@ If this Hermes has no vault (the vault card says it can't save), the owner can i
 
 Weather comes from Open-Meteo: no account or key is needed. Only the coordinates are sent.
 
-## vault: Vault (how every secret is collected during setup)
+## vault: Vault (website logins and payment cards)
 
-**The rule.** Anything secret that a card needs (a password, an API key, an auth token, a private link) is typed by the user into a vault card. Never ask for it in chat, never repeat it, never put it in `card_setup` (which refuses keys, tokens and passwords anyway). You only ever see the vault handle.
-
-**Open the right form:**
+**The rule.** A website login or a payment card the user wants Hermes to use is typed by the user into a vault card, which saves it straight into Hermes' own vault. Never ask for it in chat, never repeat it. You only ever see the vault handle. The card only writes: nothing ever reads a password back out through it. API keys and tokens for cards are not saved here (they are plugin settings, see the top of this guide).
 
 | The user has | Call | What the form asks for |
 |---|---|---|
 | a website login | `card_vault {action:"open", kind:"login", origin:"https://site.example", label:"Site login"}` | email or username, password (typed twice) |
-| an API key, token or private link | `card_vault {action:"open", kind:"secret", origin:"https://api.service.example", label:"Service API key"}` | one field, pasted once |
-| a key that comes with an id (an account SID, a client id) | add `identifier_label:"Account SID"` to the `kind:"secret"` call | that id, plus the secret, pasted once |
 | a payment card | `card_vault {action:"open", kind:"payment", label:"Card"}` | card details |
 
-Then `card_vault {action:"wait", id}` until `SAVED` (or `NOT_SAVED`: offer a fresh form; each one works once and expires after 30 minutes).
+Then `card_vault {action:"wait", id}` until `SAVED` (or `NOT_SAVED`: offer a fresh form; each one works once and expires after 30 minutes). A login is filled into a page later by Hermes' own `browser_vault` tool, which checks the page's address itself.
 
-**The origin matters.** A card finds its secret by the site it was saved for, so use exactly the origin that card's section of this guide gives (scheme and host; no path). Saving a new secret for the same origin replaces what the card uses.
-
-**Needs.** The Hermes vault module. If the install has none, the form opens but says it can't save; `./install.sh` prints "vault card can save" when it found one. Without a vault, the owner can put a secret in cardhub's `config.json` (mode 0600) under `"secrets": {"https://api.service.example": {"identifier": "", "password": "..."}}` and restart the service. Tell them the file and the key; never read that file yourself.
-
-**After saving**, run `card_setup {action:"check", app:"<card>"}`: the requirement that needed the secret turns ok within a few seconds, and the card's Set up face clears itself.
+**Needs.** Hermes' vault. If the install has none, the form opens but says it can't save. The user can always use Hermes' own way instead: Settings → Passwords & Logins in the Desktop, or `hermes vault add` in a terminal.
 
 ## prices: Price watch
 
@@ -193,7 +184,7 @@ An **extra**: off until the user switches it on in the Cards card (or you do: `c
 
 | Requirement | Needed for | How to get it |
 |---|---|---|
-| `api` Hermes API server key (optional) | the **Buy** button. Buying is handed to a background Hermes run | Hermes' API server must be on: `API_SERVER_KEY=<a long random value>` in `<HERMES_HOME>/.env`, restart Hermes, then re-run the live-cards `install.sh` so cardhub picks the key up. The key is a secret: never ask for it in chat and never print `.env` or cardhub's `config.json`. If the user has no API server yet, tell them to add the line themselves on the server |
+| `api` Hermes API server key (optional) | the **Buy** button. Buying is handed to a background Hermes run | Hermes' API server must be on (Hermes' own `API_SERVER_KEY` setting) and Hermes restarted; the plugin hands the key to the card service. The key is a secret: never ask for it in chat. If the user has no API server yet, point them to Hermes' docs to turn it on themselves |
 
 There is nothing to save with `card_setup` and no secret to collect for this card.
 
@@ -216,19 +207,19 @@ Ask the user which they use, then do only that part.
 ### Coolify
 1. Ask for the address of their Coolify (for example `https://coolify.example.com`). Propose it: `card_setup {action:"set", app:"deploys", values:{coolify_url:"https://coolify.example.com"}}`. It is where the deploy token will be sent, so the tool answers `needs_confirm`: show the Cards card it hands you and let the user tap **Confirm change**.
 2. Tell them how to make the token. In Coolify: **Settings → Configuration → Advanced → API Access** must be on (self-hosted only), then **Keys & Tokens → API tokens → Create**. Permissions: **read** and **deploy**. Nothing more is needed; do not ask for `root`. Coolify shows the token once.
-3. Open a vault card for it, with the **same address** as the origin: `card_vault {action:"open", kind:"secret", origin:"https://coolify.example.com", label:"Coolify API token"}`, then `card_vault wait`. Never ask them to paste the token in chat.
+3. The user enters the token as `LIVE_CARDS_COOLIFY_TOKEN` in Hermes' plugin settings (`hermes plugins config live-cards` in a terminal on the server, or the Hermes Desktop: Settings → Plugins → Live Cards), then restarts Hermes. It is only ever sent to the Coolify address they confirmed. Never ask them to paste the token in chat.
 4. Good to know and worth saying: Coolify's API has no "roll back to an earlier deployment". The card's button for Coolify apps is **Redeploy** (builds the current branch again). A real rollback is done in Coolify's own Rollback tab.
 
 ### GitHub Actions
 1. Ask which repositories deploy (as `owner/repo`) and, if they know it, the deploy workflow's file name (for example `deploy.yml`). Save: `card_setup {action:"set", app:"deploys", values:{github_repos:["owner/repo"], github_workflow:"deploy.yml"}}`. Leave `github_workflow` out to watch every workflow in those repositories.
 2. Token: on github.com, **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**. Repository access: **Only select repositories** (the ones above). Repository permissions: **Actions: Read and write** (read to list runs, write for Roll back, which re-runs an older successful run). Metadata: Read is added automatically. Pick an expiry and remind them the card stops working when it expires.
-3. Vault card: `card_vault {action:"open", kind:"secret", origin:"https://api.github.com", label:"GitHub token for deploys"}`, then `card_vault wait`.
+3. The user enters the token as `LIVE_CARDS_GITHUB_TOKEN` in Hermes' plugin settings (same place as above), then restarts Hermes.
 4. Rollback here means: re-run the last successful run of that workflow on an older commit. That only undoes a deploy if the workflow deploys the commit it runs on. Say so.
 
 ### Check
 `card_setup {action:"check", app:"deploys", verify:true}`: `ready` must be true, and `verified` tells you the API really answered (how many apps or workflows it found). A 401/403/404 in the detail means the token is wrong, expired, or missing a permission. Then `show_card deploys`.
 
-Other values (the user's server admin sets these in cardhub's `config.json`, section `"deploys"`, then `card_setup reload`): `interval` (seconds between checks when nothing is deploying, default 300) and `github_api` (GitHub Enterprise API address; the token must then be saved for that origin).
+Other values (the user's server admin sets these in cardhub's `config.json`, section `"deploys"`, then `card_setup reload`): `interval` (seconds between checks when nothing is deploying, default 300) and `github_api` (GitHub Enterprise API address; `LIVE_CARDS_GITHUB_TOKEN` is then sent there).
 
 ## health: Server health
 
@@ -247,14 +238,7 @@ The card runs one fixed, read-only command on each host with `ssh -o BatchMode=y
 6. Advise a dedicated, unprivileged user on the host. Reading needs no privileges.
 
 ### Fix buttons
-Three fixed fixes exist: restart a unit, trim the journal to 200 MB, clean the package cache. Each shows the exact command and waits for the user's tap; you cannot approve one, and there is no free-text command. They need root: on this machine the service runs them with `sudo -n` unless it is root, on a host as `sudo -n …` unless the login is `root@`. If the user wants fixes to work, they add a sudoers rule themselves that names each exact command, one unit at a time. Never a wildcard: `systemctl restart *` would let that login restart (or, through sudo's argument matching, do far more to) every unit on the machine. For example, to allow restarting only nginx and the API, plus the two disk fixes:
-```
-cardhubuser ALL=(root) NOPASSWD: /usr/bin/systemctl restart nginx.service
-cardhubuser ALL=(root) NOPASSWD: /usr/bin/systemctl restart api.service
-cardhubuser ALL=(root) NOPASSWD: /usr/bin/journalctl --vacuum-size=200M
-cardhubuser ALL=(root) NOPASSWD: /usr/bin/apt-get clean
-```
-Use the absolute paths that machine reports (`command -v systemctl journalctl apt-get`), write the unit name exactly as the card shows it (with `.service`), and edit with `sudo visudo -f /etc/sudoers.d/cardhub-health` so a typo can't lock sudo. A unit that isn't listed simply can't be restarted from the card: the fix fails cleanly with sudo's message.
+Three fixed fixes exist: restart a unit, trim the journal to 200 MB, clean the package cache. Each shows the exact command and waits for the user's tap; you cannot approve one, and there is no free-text command. They need root: on this machine the service runs them with `sudo -n` unless it is root, on a host as `sudo -n …` unless the login is `root@`. For fixes to work, the server's owner has to allow those exact commands for the service's user themselves. That is their decision and their change to make on the server, following the project's own guide (docs/HEALTH.md in the hermes-live-cards repository). It is not something you set up from the chat: don't write or edit privilege rules for them. Without it, a fix fails cleanly with the system's own message.
 
 ### Check
 `card_setup {action:"check", app:"health"}` then `show_card health`. A host that says "Unreachable" with a `Permission denied (publickey)` line means the key is not installed for the service user. A host that stays on "Couldn't read this host's key" is not reachable on its SSH port from this machine (the card can't trust hosts that are only reachable through a jump host). After updating from 1.1.0, every host already in the list waits once for its Trust tap. Thresholds (disk warning/alert, memory) are in the card's cog.
@@ -270,7 +254,7 @@ Shows whether a Hermes update is waiting, runs it after the user approves, and c
 ### What it needs
 One thing, and there is nothing to type: "Hermes installed from a git checkout".
 1. Find where Hermes lives: `hermes --version`, then the folder that contains its `agent` package. Run `git -C <that folder> rev-parse --show-toplevel`. If that prints a path, it is a checkout.
-2. If the card still shows Set up, cardhub does not know the folder: re-run the live-cards `install.sh` (it records `hermes_agent_dir`), then `card_setup {action:"check", app:"update"}`.
+2. If the card still shows Set up, the card service does not know the folder: the owner re-runs the card service's `setup.sh` (it records `hermes_agent_dir`), then `card_setup {action:"check", app:"update"}`.
 3. If Hermes was installed some other way (pip, a system package, a container image), this card cannot manage it. Say so plainly and switch the card off (`card_setup disable update`).
 
 ### If the defaults don't fit (server admin, in cardhub's `config.json`, then `card_setup reload`)

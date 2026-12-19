@@ -126,7 +126,7 @@ class Hub:
 
     def start(self):
         self.log = open(self.tmp / "hub.log", "a")
-        self.proc = subprocess.Popen([sys.executable, str(REPO / "cardhub" / "hub.py")], env=self.env(), stdout=self.log, stderr=subprocess.STDOUT)
+        self.proc = subprocess.Popen([sys.executable, str(REPO / "plugin" / "companion" / "hub.py")], env=self.env(), stdout=self.log, stderr=subprocess.STDOUT)
         for _ in range(100):
             try:
                 if http(self.url + "/health", timeout=1)[0] == 200:
@@ -177,9 +177,13 @@ class Hub:
         except (OSError, ValueError):
             return ""
 
-    def save_secret(self, origin, password, identifier=None, kind="secret"):
-        """Save a secret the way a user does: a vault card, its one-shot form, their typing. Returns the submit result."""
-        st, d = self.admin("/x/vault/open", {"kind": kind, "origin": origin, "label": origin, **({"identifier_label": "Account ID"} if identifier and kind == "secret" else {})})
+    def hand_secrets(self, values, tg=None):
+        """What the live-cards plugin does with the secrets it read through Hermes (get_secret): hand them over."""
+        return self.admin("/api/plugin/secrets", {"values": dict(values), **({"tg": tg} if tg else {})})
+
+    def save_secret(self, origin, password, identifier=None, kind="login"):
+        """Save a website login the way a user does: a vault card, its one-shot form, their typing. Returns the submit result."""
+        st, d = self.admin("/x/vault/open", {"kind": kind, "origin": origin, "label": origin})
         assert st == 200, d
         tok = json.loads((self.state / "cards" / d["id"] / "meta.json").read_text())["token"]
         body = {"password": password, "password2": password, **({"identifier": identifier} if identifier else {})}

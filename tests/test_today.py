@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from harness import REPO, Hub, StubSite, wait_for  # noqa: E402
 
-sys.path.insert(0, str(REPO / "cardhub"))
+sys.path.insert(0, str(REPO / "plugin" / "companion"))
 import ics  # noqa: E402
 
 try:

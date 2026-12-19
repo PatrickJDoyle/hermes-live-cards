@@ -28,7 +28,7 @@ from aiohttp import web, ClientSession, ClientTimeout
 from urllib.parse import urlparse
 import tg
 
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 H = Path(__file__).resolve().parent
 CFG_PATH = Path(os.environ.get("CARDHUB_CONFIG") or (H / "config.json"))
 CFG = json.load(open(CFG_PATH))
@@ -50,7 +50,10 @@ SECRET = str(CFG.get("card_secret") or "").encode()
 if len(ADMIN_KEY) < 16 or len(SECRET) < 16:
     raise SystemExit("cardhub: config.json needs admin_key and card_secret (16+ characters each). Re-run install.sh: it generates both.")
 API = (CFG.get("api_url") or "http://127.0.0.1:8642").rstrip("/")
-API_KEY = CFG.get("api_key") or os.environ.get("API_SERVER_KEY", "")
+# Hermes' API server key. Never read from Hermes' .env: the live-cards plugin reads it inside Hermes (get_secret) and
+# hands it over at runtime (h_plugin_secrets, memory only). "api_key" in config.json is only for an owner who runs this
+# service without the plugin and puts their key there by hand.
+API_KEY = str(CFG.get("api_key") or "")
 OWNER = CFG.get("owner_name") or "The user"
 HERMES = CFG.get("hermes_bin") or shutil.which("hermes") or "hermes"
 AUTH = {"Authorization": f"Bearer {API_KEY}"}
@@ -1225,7 +1228,8 @@ async def h_api_run(req):
     """POST /api/run {prompt, title, origin} -> job card driven by a Hermes run. Admin only."""
     b = await req.json()
     if not API_KEY:
-        return web.Response(status=503, text="Job cards need the Hermes API server: set api_key (API_SERVER_KEY) in cardhub config.json")
+        return web.Response(status=503, text="Job cards need Hermes' API server: turn it on in Hermes (API_SERVER_KEY) and restart "
+                                             "Hermes; the live-cards plugin hands the key to this service")
     try:
         cid, card, rid = await run_job(str(b["prompt"]), b.get("title") or "Hermes job", origin=b.get("origin", "app"))
     except Exception as e:
@@ -1544,7 +1548,7 @@ async def catalog():
 
 
 # Guided setup may save plain values an app declares in SETUP = [{"id", "label", "hint"?, "type"?, "pattern"?}].
-# Never secrets (those go through a vault card) and never anything the hub would execute.
+# Never secrets (those are Hermes plugin settings the user enters) and never anything the hub would execute.
 FORBIDDEN_SETUP = re.compile(r"key|token|secret|password|passwd|command|cmd|script|exec", re.I)
 
 
@@ -1591,7 +1595,7 @@ def setup_save(name, values, tapped=False):
     for k, v in (values or {}).items():
         f = fields.get(k)
         if f is None or FORBIDDEN_SETUP.search(k):
-            raise web.HTTPBadRequest(text=f"'{k}' can't be set here. Secrets go through a vault card; commands "
+            raise web.HTTPBadRequest(text=f"'{k}' can't be set here. Secrets are Hermes plugin settings the user enters (hermes plugins config live-cards); commands "
                                           f"stay in config.json. Settable: {', '.join(sorted(fields)) or 'nothing'}")
         if v in (None, "", []):
             v = None
@@ -1644,14 +1648,66 @@ def setup_decide(name, nonce, ok):
     return "saved" if ok else "dropped"
 
 
-# ---------------- secrets: only ever from the Hermes vault (or config.json "secrets"), never from a card or chat ----------------
+# ---------------- secrets: handed over by the live-cards plugin (from Hermes), or the owner's own config.json ----------------
+# This service never reads Hermes' .env, auth.json or vault for a secret. The plugin declares each one in its plugin.yaml
+# (config_schema, type secret), reads it inside Hermes with agent.secret_scope.get_secret and hands it over here on
+# loopback with the admin key (h_plugin_secrets). It is kept in memory only, never written to disk, a card or a log.
+# Telegram's bot token is never handed over at all: only the key its Mini App signatures are checked with (tg.py).
+TOKENS = {      # what a card calls a token -> (env name of the id that goes with it, env name of the secret)
+    "twilio": ("LIVE_CARDS_TWILIO_ACCOUNT_SID", "LIVE_CARDS_TWILIO_AUTH_TOKEN"),
+    "elevenlabs": (None, "LIVE_CARDS_ELEVENLABS_API_KEY"),
+    "calendar": (None, "LIVE_CARDS_CALENDAR_ICS_URL"),
+    "github": (None, "LIVE_CARDS_GITHUB_TOKEN"),
+    "coolify": (None, "LIVE_CARDS_COOLIFY_TOKEN"),
+}
+HANDED_NAMES = frozenset({"API_SERVER_KEY"} | {n for pair in TOKENS.values() for n in pair if n})
+_HANDED = {}                                  # env name -> value, from the plugin; memory only
+_HANDED_AT = {"t": 0.0}                       # when the plugin last handed secrets over (0: not since this start)
+_TG = {"key": b"", "users": ""}               # Telegram: webapp_key(bot token) and Hermes' TELEGRAM_ALLOWED_USERS
+
+
+def token_setting(token):
+    """The Hermes setting a token is entered in, for setup messages: `hermes plugins config live-cards`."""
+    return TOKENS.get(token, (None, ""))[1]
+
+
+async def h_plugin_secrets(req):
+    """POST /api/plugin/secrets {values: {NAME: value}, api_url?, tg?: {key (hex), users}}. Admin only (the plugin).
+    Replaces what was handed over before. Answers with the names it holds, never a value."""
+    global API_KEY, API
+    b = await req.json()
+    vals = b.get("values") if isinstance(b.get("values"), dict) else {}
+    _HANDED.clear()
+    _HANDED.update({k: str(v) for k, v in vals.items() if k in HANDED_NAMES and isinstance(v, str) and v.strip()})
+    had_key = bool(API_KEY)
+    API_KEY = _HANDED.get("API_SERVER_KEY") or str(CFG.get("api_key") or "")
+    AUTH["Authorization"] = f"Bearer {API_KEY}"
+    url = str(b.get("api_url") or "").strip().rstrip("/")
+    if url and urlparse(url).scheme in ("http", "https") and urlparse(url).hostname in ("127.0.0.1", "localhost", "::1"):
+        API = url                              # Hermes' API server is local; a remote address is never taken from here
+    tg_in = b.get("tg") if isinstance(b.get("tg"), dict) else {}
+    try:
+        _TG["key"] = bytes.fromhex(str(tg_in.get("key") or ""))
+    except ValueError:
+        _TG["key"] = b""
+    _TG["users"] = str(tg_in.get("users") or "")[:2000]
+    _HANDED_AT["t"] = time.time()
+    _SECRETS.clear()
+    if API_KEY and not had_key:
+        spawn(reconcile_runs())               # run cards left live by a restart can be re-attached now
+    changed()
+    return web.json_response({"ok": True, "names": sorted(_HANDED), "telegram": bool(_TG["key"])})
+
+
 PY = CFG.get("hermes_python") or sys.executable
 VAULT_IO = str(H / "vault_io.py")
-_VLIST = {"ts": 0.0, "items": []}
 
 
 async def vault_io(cmd, payload=None, timeout=30):
-    """Run vault_io.py under Hermes' python. Returns its JSON; any failure -> {"ok": False, "error"}."""
+    """Run vault_io.py under Hermes' python: the vault card's save. Returns its JSON; any failure -> {"ok": False,
+    "error"}. Nothing here ever reads anything back out of the vault."""
+    if cmd != "save":
+        return {"ok": False, "error": "unsupported"}
     agent_dir = CFG.get("hermes_agent_dir") or ""
     try:
         p = await asyncio.create_subprocess_exec(PY, VAULT_IO, cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -1681,26 +1737,8 @@ def norm_origin(url):
 
 
 _site = norm_origin
-API_SUFFIX = ".api-token.invalid"
-
-
-def api_origin(origin):
-    """Where an API token for `origin` is filed in the vault. Hermes' vault only has the kinds login / payment /
-    address, so "API token" is made a kind of its own by its address: a name under .invalid that is derived from
-    the real origin and that no page can ever have. Hermes' browser vault tool and the takeover card fill a login
-    only on a page whose origin matches the item exactly, so a token filed here can never be typed into a site;
-    and the hub looks a token up only by this exact name, so it is only ever sent to the origin it was saved for."""
-    o = norm_origin(origin)
-    if not o:
-        return ""
-    slug = re.sub(r"[^a-z0-9]+", "-", o.split("://", 1)[1]).strip("-")[:40]
-    return f"https://{slug}-{hashlib.sha256(o.encode()).hexdigest()[:12]}{API_SUFFIX}"
-
-
-def _is_api(item):
-    """Filed as an API token: by address (1.1.1+), or the "token@host" identifier 1.1.0 gave a token saved without one."""
-    return (any(str(o or "").endswith(API_SUFFIX) for o in (item.get("origins") or [item.get("origin")]))
-            or str(item.get("identifier") or "").startswith("token@"))
+ORIGIN_TOKEN = {"https://api.twilio.com": "twilio", "https://api.elevenlabs.io": "elevenlabs",
+                "https://calendar-feed.invalid": "calendar", "https://api.github.com": "github"}
 
 
 def _cfg_secret(origin):
@@ -1710,54 +1748,19 @@ def _cfg_secret(origin):
     return None
 
 
-async def _vault_items():
-    """Metadata of everything in the vault (never a secret), cached 15s."""
-    if time.time() - _VLIST["ts"] > 15:
-        r = await vault_io("list", timeout=15)
-        _VLIST.update(ts=time.time(), items=list(r.get("items") or []) if r.get("ok") else [])
-    return _VLIST["items"]
+def _handed_secret(token):
+    ident_env, secret_env = TOKENS.get(token, (None, None))
+    if not secret_env or not _HANDED.get(secret_env):
+        return None
+    if ident_env and not _HANDED.get(ident_env):
+        return None
+    return {"identifier": _HANDED.get(ident_env, "") if ident_env else "", "password": _HANDED[secret_env]}
 
 
-async def vault_logins():
-    """The vault's website logins: what the takeover card may offer to fill. API tokens are never among them."""
-    return [i for i in await _vault_items() if i.get("kind") == "login" and not _is_api(i)]
-
-
-def _ts(v):
-    """A vault created_at as a number: real Hermes writes ISO-8601 text, older or test vaults a float."""
-    if isinstance(v, (int, float)):
-        return float(v)
-    try:
-        from datetime import datetime
-        return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
-    except Exception:
-        try:
-            return float(v)
-        except Exception:
-            return 0.0
-
-
-async def _find_secret(origin, kind):
-    """The NEWEST vault item of this kind saved for exactly this origin (a rotated token must win), or None."""
-    o = norm_origin(origin)
-    want = api_origin(o) if kind == "api" else o
-    best = None
-    for n, i in enumerate(await _vault_items()):
-        if not o or i.get("kind") != "login" or _is_api(i) != (kind == "api"):
-            continue
-        origins = {norm_origin(x) for x in (i.get("origins") or [i.get("origin")]) if x}
-        if want in origins or (kind == "api" and o in origins):       # the second form: a 1.1.0 "token@host" item
-            rank = (_ts(i.get("created_at")), n)               # the vault lists oldest first
-            if best is None or rank > best[0]:
-                best = (rank, i)
-    return best[1] if best else None
-
-
-_SECRETS = {}      # (origin, kind) -> (expires, secret): only while a long task asked for a short lease (ttl)
+_SECRETS = {}      # (origin, token) -> (expires, secret): only while a long task asked for a short lease (ttl)
 
 
 def vault_changed():
-    _VLIST["ts"] = 0.0
     _SECRETS.clear()
     changed()
 
@@ -1766,34 +1769,26 @@ def forget_secrets():
     _SECRETS.clear()
 
 
-async def has_secret(origin, kind="api"):
-    """Is an API token (kind "api", the default) or a website login (kind "login") saved for exactly this origin?
-    Cheap enough for a requirement check."""
-    if not norm_origin(origin):
+async def has_secret(origin, kind="api", token=None):
+    """Is a token for exactly this origin there: in config.json "secrets" (the owner's own file), or handed over by the
+    plugin under its Hermes setting (TOKENS; `token` names it when the origin is the user's own, e.g. Coolify)?
+    kind "login" (a website password) is always False: this service never reads one."""
+    if kind != "api" or not norm_origin(origin):
         return False
-    if kind == "api" and _cfg_secret(origin):
-        return True
-    return await _find_secret(origin, kind) is not None
+    return bool(_cfg_secret(origin) or _handed_secret(token or ORIGIN_TOKEN.get(norm_origin(origin), "")))
 
 
-async def get_secret(origin, kind="api", ttl=0):
-    """{"identifier", "password"} saved for exactly this origin, under exactly this kind, or None. An API lookup
-    never returns a website login and a login lookup never returns an API token. Resolved at the moment of use and
-    never logged, written to a card, or returned over HTTP. ttl > 0 keeps it in memory for that many seconds (max
-    300): a live call polls its provider every few seconds, and that must not start a new interpreter each time."""
-    key = (norm_origin(origin), kind)
-    if not key[0]:
+async def get_secret(origin, kind="api", ttl=0, token=None):
+    """{"identifier", "password"} for exactly this origin, or None. Never logged, written to a card, or returned over
+    HTTP. ttl > 0 keeps it for that many seconds (max 300) while a live call polls its provider."""
+    o = norm_origin(origin)
+    if kind != "api" or not o:
         return None
+    key = (o, token or "")
     hit = _SECRETS.get(key)
     if hit and hit[0] > time.time():
         return hit[1]
-    val = _cfg_secret(origin) if kind == "api" else None
-    if val is None:
-        i = await _find_secret(origin, kind)
-        if i:
-            r = await vault_io("resolve", {"id": i["id"]})
-            if r.get("ok") and r.get("password"):
-                val = {"identifier": str(r.get("identifier") or ""), "password": str(r["password"])}
+    val = _cfg_secret(origin) or _handed_secret(token or ORIGIN_TOKEN.get(o, ""))
     if val and ttl > 0:
         _SECRETS[key] = (time.time() + min(float(ttl), 300.0), val)
     return val
@@ -2031,7 +2026,8 @@ async def h_outbox(req):
         left = end - time.time()
         if items or cur != fence or left <= 0:
             PLUGIN_SEEN = time.time()
-            return web.json_response({"items": items, "seq": _OUT_SEQ, "fence": {"browser": FENCE["browser"]}})
+            return web.json_response({"items": items, "seq": _OUT_SEQ, "fence": {"browser": FENCE["browser"]},
+                                      "secrets": _HANDED_AT["t"] > 0, "version": VERSION})
         await wait_change("__outbox__", left)
 
 
@@ -2082,16 +2078,16 @@ _TG_LAST = {}   # Telegram user -> time of their last model-turn button (one a s
 
 
 def tg_conf():
-    """(telegram config, Hermes' bot token, allowed user ids). Reads <HERMES_HOME>/.env: call it off the loop."""
+    """(telegram config, the Mini App signature key the plugin handed over, allowed user ids). No file is read:
+    without the plugin there is no key, and Telegram cards don't open."""
     c = CFG.get("telegram") or {}
-    env = tg.hermes_env(HERMES_HOME)
-    return c, env.get("TELEGRAM_BOT_TOKEN", ""), tg.allowed(c, env)
+    return c, _TG["key"], tg.allowed(c, _TG["users"])
 
 
 async def tg_user(init_data):
     """The allowed Telegram user behind this initData, else 403 (never saying why)."""
-    _c, token, users = await off_loop(tg_conf)
-    uid = tg.check(init_data, token, users)
+    _c, key, users = tg_conf()
+    uid = tg.check(init_data, key, users)
     if uid is None:
         raise web.HTTPForbidden(text="forbidden")
     return uid
@@ -2104,7 +2100,7 @@ async def h_tg(req):
     if not (m.get("card") and m.get("tg")):        # only cards that were sent to Telegram open there
         raise web.HTTPNotFound()
     if req.method == "GET":
-        if not (await off_loop(tg_conf))[1]:
+        if not tg_conf()[1]:
             raise web.HTTPNotFound()
         pol = csp().replace("script-src 'unsafe-inline'", "script-src 'unsafe-inline' " + tg.SCRIPT, 1)
         return web.Response(text=tg.LOADER, content_type="text/html", headers={"Content-Security-Policy": pol})
@@ -2144,15 +2140,17 @@ async def h_outbox_said(req):
 
 
 async def h_tg_send(req):
-    """POST /api/tg/send {id, text?, button?, chat?}: put a card into Telegram as a web_app button, through Hermes'
-    own bot. Admin only. The button URL is <base>/tg/<id>: no key in it."""
+    """POST /api/tg/send {id, text?, button?, chat?}: get a card ready to go into Telegram as a web_app button. Admin
+    only (the plugin). The plugin then sends the message itself, through Hermes' own bot, with the token it reads inside
+    Hermes: this service never holds the bot token. The button URL is <base>/tg/<id>: no key in it."""
     b = await req.json()
     cid = str(b.get("id") or ""); m = meta(cid)
     if not m.get("card"):
         raise web.HTTPNotFound(text="no such card")
-    c, token, users = await off_loop(tg_conf)
-    if not token:
-        raise web.HTTPConflict(text="Telegram isn't set up in Hermes (no TELEGRAM_BOT_TOKEN in its .env).")
+    _c, key, users = tg_conf()
+    if not key:
+        raise web.HTTPConflict(text="Telegram isn't set up in Hermes, or the live-cards plugin hasn't handed its key over yet "
+                                    "(needs TELEGRAM_BOT_TOKEN in Hermes).")
     chat = str(b.get("chat") or "").strip() or (str(next(iter(users))) if len(users) == 1 else "")
     if not re.fullmatch(r"-?\d{1,20}", chat):
         raise web.HTTPBadRequest(text="Say which Telegram chat id to send to (there isn't exactly one allowed user).")
@@ -2160,7 +2158,7 @@ async def h_tg_send(req):
     upd(cid, tg=True)
     if urlparse(url).scheme != "https" and urlparse(url).hostname not in ("127.0.0.1", "localhost"):
         raise web.HTTPConflict(text=f"Telegram only opens https addresses, and the card base is {BASE}. Use Tailscale "
-                                    "(install.sh without --no-tailscale) or install.sh --public-url https://...")
+                                    "(companion setup without --no-tailscale) or setup.sh --public-url https://...")
     try:
         async with http().get(url, timeout=ClientTimeout(total=10)) as r:
             ok = r.status == 200 and tg.SCRIPT in await r.text()
@@ -2169,16 +2167,8 @@ async def h_tg_send(req):
     if not ok:
         raise web.HTTPBadGateway(text=f"{url} doesn't answer from here, so Telegram couldn't open it either. Check the "
                                       "hermes-cardhub service and tailscale serve (or your --public-url proxy).")
-    body = {"chat_id": chat, "text": str(b.get("text") or m.get("title") or "Live card")[:1000],
-            "reply_markup": {"inline_keyboard": [[{"text": str(b.get("button") or "Open card")[:60], "web_app": {"url": url}}]]}}
-    try:      # never log or echo the request URL: it holds the bot token
-        async with http().post(f"{(c.get('api_base') or 'https://api.telegram.org').rstrip('/')}/bot{token}/sendMessage", json=body) as r:
-            d = await r.json(content_type=None)
-    except Exception as e:
-        d = {"description": type(e).__name__}
-    if not (isinstance(d, dict) and d.get("ok")):
-        raise web.HTTPBadGateway(text="Telegram refused it: " + str((d or {}).get("description") or "no answer")[:200])
-    return web.json_response({"ok": True, "chat": chat, "url": url})
+    return web.json_response({"ok": True, "chat": chat, "url": url, "text": str(b.get("text") or m.get("title") or "Live card")[:1000],
+                              "button": str(b.get("button") or "Open card")[:60]})
 
 
 # ---------------- HTTP ----------------
@@ -2423,7 +2413,7 @@ def build_app():
         web.get("/health", h_health), web.post("/admin/reload", h_reload),
         web.get("/api/cards", h_cards), web.post("/api/cards", h_cards), web.post("/api/setup/{app}", h_setup),
         web.post("/api/act/{app}", h_app_act), web.post("/api/outbox/said", h_outbox_said), web.post("/api/tg/send", h_tg_send),
-        web.post("/tg/{cid}/say", h_tg_say, name="tg_say"),
+        web.post("/tg/{cid}/say", h_tg_say, name="tg_say"), web.post("/api/plugin/secrets", h_plugin_secrets),
     ])
     t = app.router.add_resource("/tg/{cid}", name="tg")
     t.add_route("GET", h_tg); t.add_route("POST", h_tg)

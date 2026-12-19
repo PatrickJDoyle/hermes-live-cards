@@ -43,7 +43,7 @@ CHROMIUM = find_chromium()
 @unittest.skipUnless(CHROMIUM, "no Chromium found (set CHROMIUM=/path/to/chrome)")
 class TestTakeoverWithARealBrowser(unittest.TestCase):
     """Launches Chromium exactly as stock Hermes does (--remote-debugging-port=0 + a launch record) and drives it
-    through the takeover card's API: discovery, a JPEG frame, typing, and a server-side fill from the vault."""
+    through the takeover card's API: discovery, a JPEG frame and typing."""
 
     @classmethod
     def setUpClass(cls):
@@ -83,7 +83,7 @@ class TestTakeoverWithARealBrowser(unittest.TestCase):
                             return d["result"]["result"].get("value")
         return asyncio.run(run())
 
-    def test_discover_stream_type_and_fill_from_vault(self):
+    def test_discover_stream_and_type(self):
         st, d = self.hub.admin("/x/takeover/open", {"reason": "sign in please", "match": "login"})
         self.assertEqual(st, 200); self.assertNotIn("error", d, d)
         s = self.hub.poll("takeover")["state"]
@@ -94,38 +94,9 @@ class TestTakeoverWithARealBrowser(unittest.TestCase):
         st, body, hdr = self.hub.card("takeover", "/x/takeover/frame?after=-1", raw=True)
         self.assertEqual(st, 200); self.assertEqual(body[:3], b"\xff\xd8\xff", "a JPEG frame"); self.assertIn("X-Frame", hdr)
         self.assertEqual(self.hub.anon("/x/takeover/frame")[0], 403)
-        # nothing saved for this site yet: the list is empty, and it only ever carries labels
-        self.assertEqual(self.hub.act("takeover", "vault_list")[1]["items"], [])
-        v = self.hub.admin("/x/vault/open", {"kind": "login", "origin": self.api.url, "label": "Stub site"})[1]
-        import re
-        vtok = re.search(r'"vtok":\s*"([^"]+)"', Path(v["card"]).read_text()).group(1)
-        self.hub.card(v["id"], f"/x/vault/submit/{v['id']}", {"identifier": "sam@example.com", "password": "pw-Zx91!", "password2": "pw-Zx91!"}, headers={"X-Vault-Token": vtok})
-        w = self.hub.admin("/x/vault/open", {"kind": "login", "origin": "https://elsewhere.example", "label": "Other site"})[1]
-        wtok = re.search(r'"vtok":\s*"([^"]+)"', Path(w["card"]).read_text()).group(1)
-        self.hub.card(w["id"], f"/x/vault/submit/{w['id']}", {"identifier": "other", "password": "other-pw", "password2": "other-pw"}, headers={"X-Vault-Token": wtok})
-        st, listing = self.hub.act("takeover", "vault_list")
-        raw, items = json.dumps(listing), listing["items"]
-        self.assertEqual([i["label"] for i in items], ["Stub site"], "only logins saved for this exact site are offered")
-        self.assertNotIn("pw-Zx91!", raw); self.assertEqual(set(items[0]), {"id", "label", "hint"})
-        # a hostile page: it replaces everything the fill script calls and listens for anything new on window. The
-        # script runs in an isolated world, so none of the traps fire, it sees no page global, and it leaves none.
-        self.page_value("""window.__trap=[];window.__real=[];window.vis=function(){__trap.push('page global vis')};
-          for(const [o,k] of [[Document.prototype,'querySelectorAll'],[Array.prototype,'filter'],[Array.prototype,'slice'],[HTMLElement.prototype,'focus'],
-                              [HTMLInputElement.prototype,'select'],[Element.prototype,'getBoundingClientRect'],[window,'getComputedStyle'],[RegExp.prototype,'test']])
-            {__real.push([o,k,o[k]]);o[k]=function(){__trap.push(k);return []}}
-          window.__names='';window.__names=Object.getOwnPropertyNames(window).sort().join()""")
-        st, msg = self.hub.act("takeover", "vault_fill", {"id": items[0]["id"]})
-        self.assertEqual((st, msg), (200, "Filled username and password"), "the page's own JavaScript can't make the fill miss the fields")
-        self.assertEqual(self.page_value("JSON.stringify(__trap)"), "[]", "the page can't observe the fill script")
-        self.assertTrue(self.page_value("Object.getOwnPropertyNames(window).sort().join()===__names"), "the fill script leaves no globals in the page")
-        self.page_value("for(const [o,k,f] of __real)o[k]=f")
-        self.assertNotIn("pw-Zx91!", msg)
-        self.assertEqual(self.page_value("document.getElementById('u').value"), "sam@example.com")
-        self.assertEqual(self.page_value("document.getElementById('p').value"), "pw-Zx91!", "the password went vault -> hub -> page")
-        other = json.loads((self.hub.tmp / "agentdir" / "vault.json").read_text())[1]["id"]
-        self.assertEqual(self.hub.act("takeover", "vault_fill", {"id": other})[0], 403, "a login saved for another site is refused")
-        for f in [self.hub.tmp / "hub.log"] + list(self.hub.state.rglob("*.json*")):
-            self.assertNotIn("pw-Zx91!", f.read_text(), f"password leaked into {f.name}")
+        # 1.3: the card reads nothing out of Hermes' vault: there is no list and no fill to call
+        for a in ("vault_list", "vault_fill"):
+            self.assertNotEqual(self.hub.act("takeover", a, {"id": "vault_0001"})[0], 200, a)
         # typing through the card, then hand back: fence drops, the tab goes back to desktop size
         self.page_value("document.getElementById('u').value='';document.getElementById('u').focus()")
         self.assertEqual(self.hub.act("takeover", "text", {"text": "typed-here"})[0], 200)

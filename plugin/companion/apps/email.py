@@ -52,8 +52,7 @@ SETUP = [
 REQUIRES = [
     {"id": "api", "label": "Hermes API server key", "check": lambda: bool(hub.API_KEY),
      "why": "Triage runs as a background Hermes job, which needs Hermes' API server.",
-     "how": "Enable Hermes' API server: set API_SERVER_KEY (and optionally API_SERVER_PORT) in <HERMES_HOME>/.env, restart "
-            "Hermes, then re-run install.sh so cardhub picks the key up."},
+     "how": "Turn on Hermes' API server (API_SERVER_KEY in Hermes' own settings) and restart Hermes. The live-cards plugin reads the key inside Hermes and hands it to this service; nothing to copy."},
     {"id": "mail", "label": "A mail connection in Hermes", "check": lambda: bool(str(hub.conf("email").get("mail_tool") or "").strip()),
      "why": "Hermes reads your unread mail with its own mail tool; this card has no mailbox access itself.",
      "how": "Connect a mailbox to Hermes (for example Gmail through Composio), prove it by listing one unread email, then "

@@ -4,39 +4,37 @@ The button URL is <base>/tg/<card id>: no key. That page only loads Telegram's s
 initData back; the hub answers with the card (and its own per-card token) only when initData is valid per
 https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app, under a day old, from an allowed user.
 Pure functions; hub.py owns the routes.
+
+This service never sees Hermes' bot token. The live-cards plugin reads it inside Hermes (agent.secret_scope.get_secret)
+and hands over only the key Telegram's check is made with, HMAC-SHA256("WebAppData", token) (webapp_key below): enough to
+check a signature, useless for calling the Bot API. Messages to Telegram are sent by the plugin, not by this service.
 """
-import hashlib, hmac, json, os, time
+import hashlib, hmac, json, time
 from urllib.parse import parse_qsl
 
 MAX_AGE = 86400
 SCRIPT = "https://telegram.org/js/telegram-web-app.js"
 
 
-def hermes_env(home, names=("TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USERS")):
-    """Hermes' own settings: the process environment, else <HERMES_HOME>/.env (where Hermes keeps them)."""
-    out = {n: os.environ[n] for n in names if os.environ.get(n)}
-    try:
-        for line in open(os.path.join(str(home), ".env")):
-            k, _, v = line.strip().removeprefix("export ").partition("=")
-            if k in names and k not in out and v:
-                out[k] = v.strip().strip("'\"")
-    except OSError:
-        pass
-    return out
+def webapp_key(bot_token):
+    """The key Telegram signs Mini App initData with, derived from the bot token. Used by the plugin and the tests."""
+    return hmac.new(b"WebAppData", str(bot_token).encode(), hashlib.sha256).digest()
 
 
-def allowed(conf, env):
-    """telegram.allowed_users in config.json, else Hermes' TELEGRAM_ALLOWED_USERS. Numeric ids only."""
+def allowed(conf, handed=""):
+    """telegram.allowed_users in config.json, else Hermes' TELEGRAM_ALLOWED_USERS as the plugin handed it over.
+    Numeric ids only."""
     v = conf.get("allowed_users")
     if v is None:
-        v = env.get("TELEGRAM_ALLOWED_USERS", "")
+        v = handed or ""
     items = v.replace(";", ",").split(",") if isinstance(v, str) else v
     return {int(s) for s in (str(i).strip() for i in items or ()) if s.lstrip("-").isdigit()}
 
 
-def check(init_data, bot_token, users, now=None):
-    """The Telegram user id if init_data is genuine, fresh and from an allowed user; else None."""
-    if not (init_data and bot_token and users) or len(init_data) > 8192:
+def check(init_data, key, users, now=None):
+    """The Telegram user id if init_data is genuine, fresh and from an allowed user; else None.
+    key: webapp_key(bot token), as bytes."""
+    if not (init_data and key and users) or len(init_data) > 8192:
         return None
     try:
         pairs = parse_qsl(init_data, keep_blank_values=True, strict_parsing=True)
@@ -46,8 +44,7 @@ def check(init_data, bot_token, users, now=None):
     got = data.pop("hash", "")
     if len(data) + 1 != len(pairs) or not got:      # duplicate keys or no hash: refuse
         return None
-    secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
-    want = hmac.new(secret, "\n".join(f"{k}={data[k]}" for k in sorted(data)).encode(), hashlib.sha256).hexdigest()
+    want = hmac.new(key, "\n".join(f"{k}={data[k]}" for k in sorted(data)).encode(), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(want, got.lower()):
         return None
     try:

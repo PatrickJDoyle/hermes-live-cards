@@ -9,10 +9,10 @@
   hang up    POST {tw}/2010-04-01/Accounts/<sid>/Calls/<call sid>.json   Status=completed
   take over  the same Twilio call update with Twiml=<Response><Dial>owner</Dial></Response>
 
-Secrets come from the Hermes vault at the moment of use, as API tokens (hub.get_secret, kind "api": never a website
-login): Twilio is the one saved for https://api.twilio.com (identifier = Account SID, password = auth token);
-ElevenLabs the one saved for https://api.elevenlabs.io. While a call is live the resolved secret is kept in memory
-for up to two minutes at a time (no new vault process every poll) and dropped when the call ends.
+Secrets come from Hermes at the moment of use (hub.get_secret): the live-cards plugin reads LIVE_CARDS_TWILIO_ACCOUNT_SID,
+LIVE_CARDS_TWILIO_AUTH_TOKEN and LIVE_CARDS_ELEVENLABS_API_KEY inside Hermes and hands them over in memory. Twilio's are
+only sent to https://api.twilio.com, ElevenLabs' only to https://api.elevenlabs.io (or the base URLs the owner set in
+config.json). While a call is live the secret is held for up to two minutes at a time and dropped when the call ends.
 Base URLs can be changed in config.json only ("calls": {"elevenlabs_url", "twilio_url"}), never by guided
 setup: a key is only ever sent to the place the box's owner configured. The values that steer a call (agent id,
 phone number id, your own number, the published hook address) can be proposed by the agent but only take effect
@@ -50,9 +50,9 @@ def _valid(key, pattern):
 
 
 async def _el(method, path, body=None, timeout=20, ttl=0):
-    sec = await hub.get_secret(EL_ORIGIN, ttl=ttl)      # ttl: a live call polls every few seconds; one vault read serves them all
+    sec = await hub.get_secret(EL_ORIGIN, ttl=ttl)      # ttl: a live call polls every few seconds
     if not sec:
-        raise RuntimeError("No ElevenLabs API key is saved in the vault.")
+        raise RuntimeError("No ElevenLabs API key in Hermes (LIVE_CARDS_ELEVENLABS_API_KEY).")
     async with hub.http().request(method, _el_base() + path, json=body, headers={"xi-api-key": sec["password"]},
                                   timeout=ClientTimeout(total=timeout)) as r:
         try:
@@ -65,7 +65,7 @@ async def _el(method, path, body=None, timeout=20, ttl=0):
 async def _tw(method, path, form=None, timeout=20):
     sec = await hub.get_secret(TW_ORIGIN)
     if not sec or not sec.get("identifier"):
-        raise RuntimeError("No Twilio Account SID and auth token are saved in the vault.")
+        raise RuntimeError("No Twilio Account SID and auth token in Hermes (LIVE_CARDS_TWILIO_*).")
     sid = sec["identifier"]
     async with hub.http().request(method, f"{_tw_base()}/2010-04-01/Accounts/{sid}{path}", data=form,
                                   auth=BasicAuth(sid, sec["password"]), timeout=ClientTimeout(total=timeout)) as r:
@@ -139,12 +139,12 @@ class TwilioElevenLabs(VoiceAdapter):
         return [
             {"id": "twilio", "label": "Twilio account", "check": lambda: hub.has_secret(TW_ORIGIN), "verify": _v_twilio,
              "why": "The phone line. Its credentials are also how the card hangs up or hands the call to you.",
-             "how": "Twilio console: Account SID and Auth Token. Save with card_vault kind=secret origin=https://api.twilio.com "
-                    "identifier_label=\"Account SID\" (the SID is the identifier, the auth token is the secret)."},
+             "how": "Twilio console: Account SID and Auth Token. The user enters them as LIVE_CARDS_TWILIO_ACCOUNT_SID and "
+                    "LIVE_CARDS_TWILIO_AUTH_TOKEN in `hermes plugins config live-cards` (terminal) or the Hermes Desktop: Settings, Plugins, Live Cards, then restarts Hermes."},
             {"id": "elevenlabs", "label": "ElevenLabs API key", "check": lambda: hub.has_secret(EL_ORIGIN), "verify": _v_elevenlabs,
              "why": "The voice. ElevenLabs runs the AI that speaks on the call.",
-             "how": "ElevenLabs: Developers, API keys, create a key with Agents (Conversational AI) write access. Save with "
-                    "card_vault kind=secret origin=https://api.elevenlabs.io."},
+             "how": "ElevenLabs: Developers, API keys, create a key with Agents (Conversational AI) write access. The user "
+                    "enters it as LIVE_CARDS_ELEVENLABS_API_KEY in `hermes plugins config live-cards` (terminal) or the Hermes Desktop: Settings, Plugins, Live Cards, then restarts Hermes."},
             {"id": "agent", "label": "ElevenLabs agent", "check": lambda: _valid("agent_id", ID), "verify": _v_agent,
              "why": "The agent that makes the calls. Each call gives it its brief and its opening line.",
              "how": "Create an agent in ElevenLabs Agents; in its Security tab enable the First message and System prompt "

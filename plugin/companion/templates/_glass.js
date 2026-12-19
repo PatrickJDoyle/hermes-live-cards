@@ -172,8 +172,8 @@
   // the hidden turn behind "Set this up with Hermes": names the card, what is missing, and where the guide is
   G.setupText=function(s){const miss=s.items.filter(i=>!i.ok).map(i=>i.label).join('; ').slice(0,130);
     return 'Set up the "'+String(s.title).slice(0,40)+'" live card with me (card_setup app: '+s.app+'). Still missing: '+miss+
-      '. Read references/setup.md in the live-cards skill, section "'+s.app+'", then walk me through it one step at a time. '+
-      'Anything secret goes through card_vault, never typed in chat. Save with card_setup, then check it.'};
+      '. Read references/setup.md in the live-cards:live-cards skill, section "'+s.app+'", then walk me through it one step at a time. '+
+      'Keys and tokens I enter myself in Hermes\' plugin settings, never typed in chat. Save plain values with card_setup, then check it.'};
   G.askSetup=async function(s){const ok=await G.say(G.setupText(s),{hidden:true});
     G.toast(ok?'Hermes will walk you through it in the chat':G.away('Open this card in the Hermes app to set it up'));return ok};
   function suList(items){return '<div class=g-su-list>'+items.map(i=>'<div class="g-su-it '+(i.ok?'ok':i.optional?'opt':'no')+'"><i class=g-su-m>'+(i.ok?TICK:CROSS)+'</i>'+
@@ -190,7 +190,7 @@
     const need=s.items.filter(i=>!i.ok&&!i.optional).length;
     suEl.innerHTML='<div class=g-su-h>Set up '+esc(s.title)+'</div><div class=g-sub>'+need+' thing'+(need===1?'':'s')+' to connect before this card can work.</div>'+suList(s.items)+
       '<button type=button class="g-btn tint block" data-g=setup>Set this up with Hermes</button>'+
-      '<div class=g-su-note>Hermes walks you through it in the chat. Passwords and keys are typed into a vault card, never into the chat.</div>'}
+      '<div class=g-su-note>Hermes walks you through it in the chat. Keys and tokens go into the Hermes settings, never into the chat.</div>'}
   function hints(){const card=front&&front.querySelector('.g-card');if(!card)return;
     const want={},hid=G.set.hidden_sections||[];
     if(G.setup&&!G.blocked)G.setup.items.forEach(i=>{if(!i.ok&&i.optional&&i.section&&hid.indexOf(i.section)<0&&!want[i.section])want[i.section]=i});

@@ -22,7 +22,7 @@ it); the user's brief comes after them. A provider that can't be made to speak t
 before dialling (the adapter's preflight).
 
 The voice provider sits behind voice.VoiceAdapter (voice/): Twilio + ElevenLabs by default, another one via
-config "calls": {"provider": ...}. Provider secrets are read from the Hermes vault at the moment of use.
+config "calls": {"provider": ...}. Provider secrets come from Hermes (the plugin's settings) at the moment of use.
 
 Mid-call questions need a way from the provider back to this hub: the provider's own monitoring socket where
 the plan has one, or its webhook tool calling POST /hook/calls/<call id>/<token> if, and only if, the owner

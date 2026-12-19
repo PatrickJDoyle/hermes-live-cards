@@ -1,5 +1,5 @@
 {
-  "_comment": "install.sh writes config.json (mode 0600) from this. Keys starting with _ are ignored. Paths accept ~ and $VARS.",
+  "_comment": "setup.sh writes config.json (mode 0600) from this. Keys starting with _ are ignored. Paths accept ~ and $VARS.",
 
   "admin_key": "GENERATED-BY-INSTALL-SH",
   "card_secret": "GENERATED-BY-INSTALL-SH",
@@ -26,8 +26,8 @@
   "post_cards": true,
 
   "_apps": "apps: only takeover needs this (server-side, never from a card). Other cards are switched in the Cards card.",
-  "_push_target": "Optional \"push_target\": a `hermes send -t` target or a list tried in order (default [\"push\"]; install.sh writes it when it finds the connector). \"push\" is the hermes-mobile-app-connector plugin (default on Hermes 0.23.6+). Add e.g. \"telegram\" as a fallback.",
-  "_secrets": "API tokens live in the Hermes vault (saved through a vault card). Only if your Hermes has no vault: \"secrets\": {\"https://api.example.com\": {\"identifier\": \"\", \"password\": \"<token>\"}}",
+  "_push_target": "Optional \"push_target\": a `hermes send -t` target or a list tried in order (default [\"push\"]; setup.sh writes it when it finds the connector). \"push\" is the hermes-mobile-app-connector plugin (default on Hermes 0.23.6+). Add e.g. \"telegram\" as a fallback.",
+  "_secrets": "API tokens for the bundled cards are the live-cards plugin's Hermes settings (hermes plugins config live-cards), handed to this service in memory. Your own apps can use: \"secrets\": {\"https://api.example.com\": {\"identifier\": \"\", \"password\": \"<token>\"}}, typed on the server by you",
 
   "_server_only": "These are read from this file only, never from a card or guided setup: today/prices allow_private (let fetches reach this machine or your LAN; leave off), email read_only (lock triage to read-only tools; default false) and read_tools (exact tool names that lock allows), calls elevenlabs_url / twilio_url, deploys github_api.",
 
