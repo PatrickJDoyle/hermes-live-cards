@@ -339,10 +339,10 @@ class TestPluginIsHermesBusiness(BoxCase):
         self.assertIn("cards cap : not granted (optional, below)", r.stdout)
         self.assertIn("HERMES_HOME=%s %s plugins enable live-cards" % (self.box.hh, self.box.console), r.stdout.split("Optional: let cards", 1)[1])
         info = json.loads((self.box.dir / "install.json").read_text())
-        self.assertEqual((info["release"], info["plugin_dir"]), ("1.3.0", str(self.box.plugin.resolve())))
+        self.assertEqual((info["release"], info["plugin_dir"]), ("1.3.1", str(self.box.plugin.resolve())))
         self.assertNotIn("skill_dir", info)
         self.assertTrue((self.box.dir / "hub.py").exists()); self.assertFalse((self.box.dir / "setup.sh").exists())
-        self.assertIn('VERSION = "1.3.0"', (self.box.dir / "hub.py").read_text(), "the service is the plugin's own release")
+        self.assertIn('VERSION = "1.3.1"', (self.box.dir / "hub.py").read_text(), "the service is the plugin's own release")
 
     def test_already_granted_asks_for_nothing(self):
         (self.box.hh / "stub-granted").write_text("")
@@ -402,6 +402,20 @@ class TestPluginIsHermesBusiness(BoxCase):
         self.assertEqual((cfg["admin_key"], cfg["card_secret"]), keys, "your keys and cards are kept")
         self.assertFalse(old_skill.exists(), "the unpinned skill copy is gone; the skill comes with the plugin")
         self.assertIn("Removed the copy of Hermes' API server key", r.stdout)
+
+    def test_upgrade_turns_the_email_lock_on_once_and_then_keeps_the_owners_choice(self):
+        port = str(free_port())
+        self.assertEqual(self.box.install("--service", "none", "--port", port).returncode, 0)
+        cfg = self.box.config()
+        self.assertIs(cfg["email"]["read_only"], True, "a new install is locked")
+        cfg.pop("config_rev"); cfg["email"] = {"read_only": False, "read_tools": ["mail_list"]}      # what 1.3.0 wrote for everybody
+        (self.box.dir / "config.json").write_text(json.dumps(cfg))
+        r = self.box.install("--service", "none", "--port", port)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.box.config()["email"], {"read_tools": ["mail_list"]}); self.assertIn("read-only by default", r.stdout + r.stderr)
+        cfg = self.box.config(); cfg["email"]["read_only"] = False; (self.box.dir / "config.json").write_text(json.dumps(cfg))
+        self.assertEqual(self.box.install("--service", "none", "--port", port).returncode, 0)
+        self.assertIs(self.box.config()["email"]["read_only"], False, "turned off by the owner after that: kept")
 
     def test_the_root_install_sh_only_explains(self):
         r = subprocess.run(["bash", str(REPO / "install.sh")], capture_output=True, text=True, env=self.box.env(), timeout=30)

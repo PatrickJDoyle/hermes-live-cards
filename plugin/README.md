@@ -59,7 +59,7 @@ masked, and never go through the chat.
 | `LIVE_CARDS_TWILIO_ACCOUNT_SID`, `LIVE_CARDS_TWILIO_AUTH_TOKEN`, `LIVE_CARDS_ELEVENLABS_API_KEY` | Calls |
 | `LIVE_CARDS_CALENDAR_ICS_URL` | the Today card's calendar |
 | `LIVE_CARDS_GITHUB_TOKEN`, `LIVE_CARDS_COOLIFY_TOKEN` | Deploys |
-| `read_only_tools` | exact tool names a read-only email triage run may call (anything else is refused) |
+| `read_only_tools` | exact tool names an email triage run may call (anything else is refused; needed for triage to read your mail) |
 | `takeover_fenced_tools` | exact names of other browser tools to pause while you drive the browser (Hermes' own always are) |
 | `companion_config`, `api_server_url` | only if the card service or Hermes' API server are not where they normally are |
 
@@ -78,8 +78,8 @@ Tools: `show_card`, `card_job`, `card_wait`, `card_run`, `card_draft`, `card_vau
 
 - `pre_tool_call`: while you hold the agent's browser in a takeover card, the browser tools in `BROWSER_TOOLS`
   (`browser_exec`, `browser_cdp`, `browser_vault`, `browser_dialog`, `drive_preview`, `computer_use`) and the exact
-  names in `takeover_fenced_tools` are blocked. In a read-only email triage run (`"email": {"read_only": true}` in
-  the service's config) only `skills_list`, `skill_view` and the exact names in `read_only_tools` may run; every
+  names in `takeover_fenced_tools` are blocked. In an email triage run (read-only unless you
+  set `"email": {"read_only": false}` in the service's config) only `skills_list`, `skill_view` and the exact names in `read_only_tools` may run; every
   other tool, an unknown one included, is refused.
 - `on_session_prompt` / `on_session_prompt_settled`: prompts waiting in other chats show in the inbox, read-only.
 - An approval transport named `live-cards`, used only if you set `security.approval.transport: live-cards` in

@@ -143,7 +143,7 @@ old "Fill from vault" is gone (Hermes' own `browser_vault` tool fills logins, wi
 Tokens never appear in a card file, a poll, `data/`, or the log. What guided setup stores in `data/setup.json` is
 plain values only; ids that look like a key, a password or a command are refused.
 
-**Optional: email triage read-only by construction** (`"email": {"read_only": true}`; off by default, when the run has full Hermes power and is only told to read). `/v1/runs` has no per-run toolset or tool allowlist, and Hermes'
+**Email triage is read-only by construction** (on by default; `"email": {"read_only": false}` turns it off, and the run then has full Hermes power and is only told to read). `/v1/runs` has no per-run toolset or tool allowlist, and Hermes'
 approval gate does not cover mail, MCP or connector tools (it covers dangerous terminal commands, code execution,
 file write guards, computer use, and MCP only on servers marked untrusted). So the hub starts the triage run under
 a session id it chose (`lc-ro-<random>`), and the plugin's `pre_tool_call` hook, which Hermes calls for every tool

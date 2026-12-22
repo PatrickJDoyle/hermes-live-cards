@@ -54,7 +54,7 @@ async def _el(method, path, body=None, timeout=20, ttl=0):
     if not sec:
         raise RuntimeError("No ElevenLabs API key in Hermes (LIVE_CARDS_ELEVENLABS_API_KEY).")
     async with hub.http().request(method, _el_base() + path, json=body, headers={"xi-api-key": sec["password"]},
-                                  timeout=ClientTimeout(total=timeout)) as r:
+                                  timeout=ClientTimeout(total=timeout), allow_redirects=False) as r:   # never carry the key to a redirect target
         try:
             d = await r.json(content_type=None)
         except Exception:
@@ -68,7 +68,7 @@ async def _tw(method, path, form=None, timeout=20):
         raise RuntimeError("No Twilio Account SID and auth token in Hermes (LIVE_CARDS_TWILIO_*).")
     sid = sec["identifier"]
     async with hub.http().request(method, f"{_tw_base()}/2010-04-01/Accounts/{sid}{path}", data=form,
-                                  auth=BasicAuth(sid, sec["password"]), timeout=ClientTimeout(total=timeout)) as r:
+                                  auth=BasicAuth(sid, sec["password"]), timeout=ClientTimeout(total=timeout), allow_redirects=False) as r:
         try:
             d = await r.json(content_type=None)
         except Exception:

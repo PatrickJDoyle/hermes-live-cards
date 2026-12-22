@@ -28,7 +28,7 @@ from aiohttp import web, ClientSession, ClientTimeout
 from urllib.parse import urlparse
 import tg
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 H = Path(__file__).resolve().parent
 CFG_PATH = Path(os.environ.get("CARDHUB_CONFIG") or (H / "config.json"))
 CFG = json.load(open(CFG_PATH))
@@ -777,6 +777,7 @@ async def phone_push(text, card=None, marker=None):
         targets = [PUSH["target"]] + [t for t in targets if t != PUSH["target"]]
     why = ""
     for t in targets:
+        since = time.time()
         try:
             code, out = await _hermes("send", "-t", t, body)
         except Exception as e:
@@ -784,7 +785,7 @@ async def phone_push(text, card=None, marker=None):
         if code == 0:
             _set_push(True, t)
             if marker:
-                spawn(cleanup_push_sessions(marker))
+                spawn(cleanup_push_sessions(marker, body, since))
             return True
         why = why or _push_why(out)
     _set_push(False, why=why)
@@ -962,15 +963,52 @@ async def cleanup_run_sessions(run_id, sid=None, delay=20):
         log("cleanup run error", repr(e))
 
 
-async def cleanup_push_sessions(marker, keep_last=1):
-    """Delete push_delivery sessions whose text contains marker, keeping the newest keep_last."""
+# `hermes send` doesn't say which session it stored a push in, so right after a send we look for the one new push
+# session holding exactly the text we sent, and remember its id. Only ids remembered here are ever deleted.
+PUSH_FILE = DATA / "push_sessions.json"      # {marker: [session ids this service created, oldest first]}
+_PUSH_IDS = None
+_PUSH_LOCK = asyncio.Lock()
+
+
+def _push_load():
     try:
-        await asyncio.sleep(30)
-        ids = await off_loop(_state_db_rows,
-                             "select distinct s.id from sessions s join messages m on m.session_id=s.id "
-                             "where s.source='push' and m.content like ? order by s.started_at", (f"%{marker}%",))
-        if len(ids) > keep_last:
-            await delete_sessions(ids[:-keep_last] if keep_last else ids)
+        d = json.loads(PUSH_FILE.read_text())
+        return {str(k): [str(i) for i in v] for k, v in d.items() if isinstance(v, list)}
+    except Exception:
+        return {}
+
+
+async def cleanup_push_sessions(marker, body, since, keep_last=1, delay=30):
+    """Remember the push session our own send just created, then delete the older ones we created for the same marker,
+    keeping the newest keep_last. If the new session can't be told apart, nothing is remembered. A chat the user has
+    written in is never deleted."""
+    global _PUSH_IDS
+    try:
+        async with _PUSH_LOCK:
+            if _PUSH_IDS is None:
+                _PUSH_IDS = await off_loop(_push_load)
+            known = {i for v in _PUSH_IDS.values() for i in v}
+            new = [i for i in await off_loop(_state_db_rows,
+                                             "select distinct s.id from sessions s join messages m on m.session_id=s.id "
+                                             "where s.source='push' and s.started_at>=? and m.role='assistant' and m.content=?",
+                                             (since, body)) if i not in known]
+            if len(new) != 1:
+                return
+            _PUSH_IDS.setdefault(marker, []).append(new[0])
+            while len(_PUSH_IDS) > 300:
+                _PUSH_IDS.pop(next(iter(_PUSH_IDS)))
+            write_private(PUSH_FILE, json.dumps(_PUSH_IDS))
+        await asyncio.sleep(delay)
+        async with _PUSH_LOCK:
+            ids = _PUSH_IDS.get(marker, [])
+            old = ids[:-keep_last] if keep_last else list(ids)
+            if not old:
+                return
+            _PUSH_IDS[marker] = ids[len(old):]
+            write_private(PUSH_FILE, json.dumps(_PUSH_IDS))
+            used = await off_loop(_state_db_rows, "select distinct session_id from messages where role='user' and session_id in (%s)"
+                                  % ",".join("?" * len(old)), tuple(old))
+            await delete_sessions([i for i in old if i not in used])
     except Exception as e:
         log("cleanup push error", repr(e))
 

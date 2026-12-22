@@ -508,6 +508,13 @@ cfg.setdefault("api_url", "http://127.0.0.1:8642")    # Hermes' API server; the 
 dropped = bool(cfg.pop("api_key", None))
 if E["I_PUSH"] == "1" and not cfg.get("push_target"):
     cfg["push_target"] = ["push"]                     # `hermes send -t` targets, tried in order; yours is never replaced
+# Up to 1.3.0 the example config wrote "read_only": false for email triage, so that value says nothing about what the
+# owner wants. Drop it once, so the lock is on; a false written after this is the owner's own and is kept.
+relocked = False
+if int(cfg.get("config_rev") or 0) < 2:
+    if isinstance(cfg.get("email"), dict) and cfg["email"].get("read_only") is False:
+        del cfg["email"]["read_only"]; relocked = True
+    cfg["config_rev"] = 2
 apps = cfg.setdefault("apps", {})
 if E["I_TAKEOVER"] == "on":
     apps["takeover"] = True
@@ -521,7 +528,7 @@ with os.fdopen(fd, "w") as f:
     json.dump(cfg, f, indent=2)
 os.replace(tmp, path)
 print("new-keys" if fresh else "kept-keys", "legacy-key-retired" if legacy else "", "takeover-on" if apps.get("takeover") else "takeover-off",
-      "api-key-copy-removed" if dropped else "")
+      "api-key-copy-removed" if dropped else "", "email-lock-on" if relocked else "")
 PYEOF
 )"
 umask 022
@@ -531,6 +538,9 @@ case "$CFG_OUT" in *legacy-key-retired*)
 esac
 case "$CFG_OUT" in *api-key-copy-removed*)
   say "Removed the copy of Hermes' API server key an older installer put in $DIR/config.json: the plugin hands it over now." ;;
+esac
+case "$CFG_OUT" in *email-lock-on*)
+  warn "Email triage is now read-only by default: list the tools that only read your mail in the plugin's read_only_tools setting (hermes plugins config live-cards). To turn the lock off, set \"email\": {\"read_only\": false} in $DIR/config.json." ;;
 esac
 case "$CFG_OUT" in *takeover-on*)
   warn "Browser takeover is ON: anyone who can open a takeover card in your chats can see and drive your agent's logged-in browser." ;;

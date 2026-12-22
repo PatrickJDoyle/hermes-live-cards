@@ -13,7 +13,7 @@ Verdict: *"No, not as it stands; yes after a targeted security and compatibility
 |---|---|---|---|
 | 1 | The Needs-you inbox handed out other cards' keys, so a leaked inbox card could act on any waiting card | High | Fixed in 1.1.1. The inbox holds labels only. A press is re-checked server-side against what is actually waiting, and tap-only actions open the owner card instead. |
 | 2 | The takeover browser fence covered 1 of Hermes' 5 browser tools | High | Fixed in 1.1.1. Every browser tool and `computer_use` is blocked, and a test reads the Hermes source and fails if a new browser tool appears unhandled. |
-| 3 | Email triage claimed to be read-only, but Hermes' approval gate doesn't cover mail tools | High | Changed. Triage now runs with the user's Hermes at full power by default, and the docs say so plainly. `"email": {"read_only": true}` makes the plugin refuse every non-read tool for that run. |
+| 3 | Email triage claimed to be read-only, but Hermes' approval gate doesn't cover mail tools | High | Fixed. Since 1.3.1 triage is locked by default: the plugin refuses every tool the owner hasn't listed by exact name. (1.1.1 to 1.3.0 had the lock, but off by default.) |
 | 4 | Draft Send and job approvals were not tap-only | High | Fixed in 1.1.1, along with Routines run/pause, Calls answer/tell, Health fix/trust and every takeover control. |
 | 5 | The agent could rewrite sensitive setup (call transfer number, deploy server address) | High | Fixed in 1.1.1. These changes are staged and need a tap on a screen showing old → new. |
 | 6 | API tokens shared a vault kind with website logins | Medium | Fixed in 1.1.1. They are filed under a reserved address no website can match, and Takeover's "Fill from vault" never offers them (re-checked on fill in 1.1.3). |
@@ -32,7 +32,7 @@ mostly fixed, and found:
 |---|---|
 | Vault crashed on real Hermes (date format) and couldn't load Hermes' crypto library on store-python installs | Fixed in 1.1.2, proven against a real Hermes vault and from a real iPhone |
 | The systemd sandbox broke the Server health fix buttons and the Hermes update card | Fixed in 1.1.2: the sandbox is opt-in (`--sandbox`) |
-| Email lock allowed read-named tools on any MCP server | Applies only when the optional lock is on. Open: scope it to the configured mail server |
+| Email lock allowed read-named tools on any MCP server | Fixed: the lock takes exact tool names only, chosen by the owner |
 | Deploys followed redirects carrying its API token | Fixed in 1.1.3 (no redirects) |
 | The takeover fence missed MCP browser servers with `_` or `-` in the name | Fixed in 1.1.3 |
 | Takeover "Fill from vault" didn't re-check for API tokens | Fixed in 1.1.3 |
@@ -48,3 +48,13 @@ mostly fixed, and found:
   README.
 - **Full power by default.** Hermes keeps every tool it has; nothing here restricts the user's own agent. The optional
   locks are opt-in.
+
+## Review 3: plugin catalog review of 1.3.0
+
+By a Hermes maintainer, on the catalog pull request.
+
+| Finding | Status |
+|---|---|
+| ElevenLabs and Twilio requests followed redirects, which could carry the ElevenLabs key to another host | Fixed in 1.3.1 (no redirects) |
+| Email triage ran with every tool unless the owner turned the lock on | Fixed in 1.3.1: locked by default. Setup also removes the old default `false` once from existing installs |
+| Clean-up could delete push chats that this service didn't create | Fixed in 1.3.1: only session ids recorded from our own sends are deleted, and never a chat the user has written in |

@@ -347,7 +347,7 @@ class TestEmailIsReadOnlyByConstruction(unittest.TestCase):
 
     def setUp(self):
         self.api = StubHermes()
-        self.hub = Hub(api=self.api, cfg={"email": {"mail_tool": "Gmail", "read_only": True}})
+        self.hub = Hub(api=self.api, cfg={"email": {"mail_tool": "Gmail"}})
         self.hub.admin("/x/email/open", {})
 
     def tearDown(self):

@@ -1,5 +1,5 @@
 name: live-cards
-version: 1.3.0
+version: 1.3.1
 manifest_version: 2
 description: "Live, tappable cards in Hermes chats: job progress with Stop/steer, approvals, editable drafts, vault entry, phone calls you approve and watch, routines, a needs-you inbox and browser takeover. Talks to its companion card service on 127.0.0.1, set up separately from this folder (companion/setup.sh)."
 author: "hermes-live-cards"
@@ -49,7 +49,7 @@ config_schema:
     type: list
     default: []
     label: "Read-only tools for email triage"
-    description: "Exact tool names a read-only email triage run may call (with email.read_only on in the card service). Only list tools that cannot change the mailbox. Anything not listed is refused."
+    description: "Exact tool names an email triage run may call. Triage is read-only by default, so it needs the names of the tools that read your mail. Only list tools that cannot change the mailbox. Anything not listed is refused."
   takeover_fenced_tools:
     type: list
     default: []

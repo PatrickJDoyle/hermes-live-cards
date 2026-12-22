@@ -2,21 +2,22 @@
 
 The hub has no mail access of its own. Triage is one background Hermes run (hub.start_run) that uses whatever
 mail tool the user's Hermes already has (for example a Composio Gmail connection) and answers with a JSON list.
-By default the run uses your Hermes at full power, with every tool and connection it has; its prompt tells it to
-only read. Set "email": {"read_only": true} in config.json to lock it down. When that is on, the run is read-only
-by construction, not by asking nicely. Hermes' approval gate does not cover mail, MCP or
-connector write tools, and /v1/runs cannot restrict a run's tools, so the hub starts the run under a session id the
-live-cards plugin recognises (hub.start_run read_only=True) and the plugin's pre_tool_call hook refuses every tool
-in that session that is not on the read-only allowlist: an MCP or connector tool whose name says it reads and does
-not say it writes (search, list, get, fetch...), or a tool the owner listed by exact name in config.json
-"email": {"read_tools": [...]}. The terminal, code execution, files, the browser, delegation and every write-capable
-mail tool are refused. If the plugin is not connected, or Hermes does not run the job under that session, triage
-does not run at all. On top of that any approval asked for during the run is denied and a question stops it.
+The run is read-only by default, and by construction rather than by asking nicely. Hermes' approval gate does not
+cover mail, MCP or connector write tools, and /v1/runs cannot restrict a run's tools, so the hub starts the run under
+a session id the live-cards plugin recognises (hub.start_run read_only=True) and the plugin's pre_tool_call hook
+refuses every tool in that session that the owner has not listed by exact name in the plugin's `read_only_tools`
+setting (or the older "email": {"read_tools": [...]} in config.json). Only `skills_list` and `skill_view` are allowed
+without being listed. Nothing is guessed from a tool's name. The terminal, code execution, files, the browser,
+delegation and every unlisted mail tool are refused. If the plugin is not connected, or Hermes does not run the job
+under that session, triage does not run at all. On top of that any approval asked for during the run is denied and a
+question stops it.
+The owner can turn the lock off with "email": {"read_only": false} in config.json (on the server only, never from a
+card or guided setup). The run then has every tool the user's Hermes has, and only its prompt tells it to read.
 "Draft reply" opens an ordinary Draft card with the suggested text; that card's own Send (a tap in that card) is
 the approval. "Done" only hides the item on this card: the mailbox is never touched.
 
 What this does not cover: a mail connection that is only reachable through a general tool (a CLI run in the
-terminal, one "execute anything" tool) cannot be shown to be read-only, so triage refuses to use it.
+terminal, one "execute anything" tool) cannot be shown to be read-only, so it should never be listed.
 
 Needs: the Hermes API server key (to start the run) and a mail connection in Hermes (`mail_tool`, saved by guided
 setup only after Hermes has shown it can list mail). Either missing -> the card shows its Set up face.
@@ -56,7 +57,8 @@ REQUIRES = [
     {"id": "mail", "label": "A mail connection in Hermes", "check": lambda: bool(str(hub.conf("email").get("mail_tool") or "").strip()),
      "why": "Hermes reads your unread mail with its own mail tool; this card has no mailbox access itself.",
      "how": "Connect a mailbox to Hermes (for example Gmail through Composio), prove it by listing one unread email, then "
-            "card_setup set email mail_tool=<name of that tool>."},
+            "card_setup set email mail_tool=<name of that tool>. The owner also lists the exact names of the tools that only read mail in "
+            "the plugin's read_only_tools setting (hermes plugins config live-cards): triage may call nothing else."},
 ]
 STALE = 900          # a run with no end after 15 minutes is shown as stuck (and can be started again)
 _S = {"status": "idle", "items": [], "done": [], "ts": 0, "error": None, "run_id": None, "started": 0, "step": ""}
@@ -100,6 +102,15 @@ def _opt(name, default, lo, hi):
         return default
 
 
+REFUSED = "MAIL TOOL REFUSED"      # what a locked run answers when its mail tool isn't on the owner's list
+
+
+def locked():
+    """Read-only unless the owner wrote exactly `false` in config.json. Anything else (missing, null, "no") stays locked."""
+    c = hub.CFG.get("email")
+    return not (isinstance(c, dict) and c.get("read_only") is False)
+
+
 def prompt():
     c = hub.conf("email")
     tool = re.sub(r"[\r\n]+", " ", str(c.get("mail_tool") or "your mail tool"))[:120]
@@ -117,6 +128,7 @@ def prompt():
         '"suggested_reply": "<a short reply in their voice, only when category is reply>"}]\n'
         "reply = a person is waiting on an answer; read = worth reading, no answer needed; fyi = receipts, notifications, "
         "newsletters they follow; junk = promotions and spam. If there is no unread mail, answer []."
+        + (f"\nIf the mail tool is refused as not on the read-only list, do not look for another way: answer exactly {REFUSED}" if locked() else "")
     )
 
 
@@ -175,7 +187,8 @@ async def _on_done(status, out, rid=None):
         return      # an older run that was replaced
     items = parse(out) if status == "completed" else None
     if items is None:
-        why = {"completed": "Hermes didn't answer with a list of emails. Try again.", "cancelled": "Stopped.",
+        why = {"completed": "The mail tool isn't on the read-only list yet. Add its exact name to read_only_tools in the live-cards plugin settings."
+               if REFUSED in str(out or "") else "Hermes didn't answer with a list of emails. Try again.", "cancelled": "Stopped.",
                "interrupted": "The run ended without a result."}.get(status, f"The triage run {status}.")
         _S.update(status="failed", error=why, step="", run_id=None)
     else:
@@ -198,7 +211,7 @@ async def triage():
     async def done(status, out):
         await _on_done(status, out, box.get("rid"))
     try:
-        box["rid"] = await hub.start_run(prompt(), _on_event, done, read_only=bool((hub.CFG.get("email") or {}).get("read_only", False)))
+        box["rid"] = await hub.start_run(prompt(), _on_event, done, read_only=locked())
     except hub.ReadOnlyUnavailable as e:
         hub.log("email: triage refused to start:", str(e))
         _S.update(status="failed", run_id=None, error="Triage didn't run: " + str(e) + ". Check that the live-cards plugin is enabled in Hermes.")

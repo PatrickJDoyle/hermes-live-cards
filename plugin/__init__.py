@@ -47,7 +47,7 @@ import urllib.request
 from pathlib import Path
 
 log = logging.getLogger("live-cards")
-VERSION = "1.3.0"          # = plugin.yaml version = companion/hub.py VERSION (tests/test_units.py checks all three)
+VERSION = "1.3.1"          # = plugin.yaml version = companion/hub.py VERSION (tests/test_units.py checks all three)
 TOOLSET = "live_cards"
 _state = {"fence": False, "fence_at": 0.0, "session": "", "transport_busy": 0, "stop": False, "pushed": "", "hub_version": ""}
 _CTX = {"ctx": None}       # the PluginContext register() got: its get_config reads plugins.entries.live-cards.settings
